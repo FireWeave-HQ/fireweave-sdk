@@ -454,7 +454,7 @@ class FireweaveRuntime {
     if (_isOutdated(load)) {
       return const <String>{};
     }
-    final before = _results;
+    var before = _results;
     switch (outcome) {
       case _Prefetched(:final result):
         final stored = _resultsOf != target && result is PartialPrefetch
@@ -463,6 +463,7 @@ class FireweaveRuntime {
         if (_isOutdated(load)) {
           return const <String>{};
         }
+        before = _results;
         if (load < _answered) {
           break;
         }
@@ -832,6 +833,9 @@ extension RuntimeResults on FireweaveRuntime {
   /// `refresh()` of [only] these control points, or of all; the results of the
   /// others stay. Returns the control points with a different value.
   Future<Set<String>> load({Set<String>? only}) => _refresh(only);
+
+  /// The merged targeting key that the next prefetch uses.
+  String get target => _target;
 
   /// Calls [listener] after each prefetch, whatever started it, but not after
   /// one whose target changed.

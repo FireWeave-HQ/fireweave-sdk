@@ -216,6 +216,12 @@ class StartCore {
   bool isForeground = true;
   KeepFresh? _keepFresh;
 
+  /// The network came back while the first load ran.
+  bool _isNetworkBack = false;
+
+  /// Loads of this class that run; they report how they ended.
+  int _ownLoads = 0;
+
   /// Test hook: the random part of each wait.
   double Function() random = Random().nextDouble;
   LogSink log = _defaultLog;
@@ -322,6 +328,7 @@ class StartCore {
     failure = null;
     client = null;
     currentKey = null;
+    _isNetworkBack = false;
     _chain = Future<void>.value();
     for (final warning in startConfig.warnings) {
       warnOnce(warning);
@@ -428,10 +435,22 @@ class StartCore {
         );
         started.runtime.onLoad((outcome) {
           keepFresh.onLoad(outcome);
-          if (gen == generation && outcome.changed.isNotEmpty) {
+          if (gen != generation) {
+            return;
+          }
+          if (outcome.changed.isNotEmpty) {
             _changedKeys.add(outcome.changed);
           }
+          if (_ownLoads == 0) {
+            // A load of the app itself: it moved the timer, which would have
+            // reported an outage or its end.
+            observeRuntime(started.runtime);
+            setState(_fromLifecycle(started.runtime.state));
+          }
         });
+        if (_isNetworkBack) {
+          keepFresh.networkAvailable();
+        }
       }
     } on Object catch (error) {
       owned?.close();
@@ -493,10 +512,13 @@ class StartCore {
       return;
     }
     var changed = const <String>{};
+    _ownLoads += 1;
     try {
       changed = await c.runtime.load(only: keys);
     } on Object {
       // the runtime reports a failed prefetch through its state
+    } finally {
+      _ownLoads -= 1;
     }
     if (gen != generation) {
       return;
@@ -515,7 +537,10 @@ class StartCore {
   }
 
   /// The app says that the network is back.
-  void networkAvailable() => _keepFresh?.networkAvailable();
+  void networkAvailable() {
+    _isNetworkBack = state == StartState.starting;
+    _keepFresh?.networkAvailable();
+  }
 
   // ------------------------------------------------------- diagnostics
 
@@ -667,16 +692,20 @@ class StartCore {
   /// Re-prefetch under [key] when it differs from the current one.
   Future<void> switchTo(String key) async {
     final c = client;
-    if (c == null || key == currentKey) {
+    // The app can have changed the target through the core client.
+    if (c == null || key == currentKey && key == c.runtime.target) {
       return;
     }
     currentKey = key;
+    _ownLoads += 1;
     try {
       c.setContext(EvaluationContext(targetingKey: key));
       await c.runtime.refresh();
       observeRuntime(c.runtime);
     } on Object {
       // the runtime reports a failed prefetch through its state
+    } finally {
+      _ownLoads -= 1;
     }
     setState(_fromLifecycle(c.runtime.state), always: true);
   }

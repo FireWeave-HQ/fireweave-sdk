@@ -50,6 +50,9 @@ class ResultRecords {
     required this.onTooLarge,
   });
 
+  /// Always with `onTimeout`: a store can wait for the app, which waits for
+  /// this read. For the stack trace of a `TimeoutException` the VM follows that
+  /// circle without an end, and the isolate freezes.
   static const Duration _readLimit = Duration(seconds: 2);
 
   /// By store, not by client: a client that starts after a shutdown must wait
@@ -82,7 +85,10 @@ class ResultRecords {
     }
 
     try {
-      final record = _recordOf(await text().timeout(_readLimit), targetingKey);
+      final record = _recordOf(
+        await text().timeout(_readLimit, onTimeout: () => null),
+        targetingKey,
+      );
       return record == null
           ? null
           : <String, KnownResult>{
@@ -100,7 +106,10 @@ class ResultRecords {
     _waiting = null;
     _enqueue(() async {
       try {
-        final text = await _store.read().timeout(_readLimit);
+        final text = await _store.read().timeout(
+          _readLimit,
+          onTimeout: () => '', // no record
+        );
         if (text == null || _recordOf(text, targetingKey) != null) {
           return;
         }

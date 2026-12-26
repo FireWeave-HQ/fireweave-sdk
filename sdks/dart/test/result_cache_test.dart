@@ -114,7 +114,7 @@ void main() {
 
   Future<void> begin({
     Duration? refreshInterval,
-    CacheOptions? cache,
+    FireweaveCacheOptions? cache,
     bool isStored = false,
     String appKey = key,
     String? url,
@@ -205,6 +205,38 @@ void main() {
       expect(server.calls, 3);
       expect(read(), [true, 'TARGETING_MATCH']);
       expect(fw.status.problem, isNull);
+    });
+
+    timed('the network comes back while a load runs that then fails', (
+      clock,
+    ) async {
+      for (final isFirst in [true, false]) {
+        await Fireweave.debugResetForTests();
+        final gate = Completer<void>();
+        server
+          ..answer = isFirst ? offline : serving({'a': true})
+          ..gate = isFirst ? gate.future : null;
+        final starting = begin(refreshInterval: day);
+        await clock.settle();
+        if (!isFirst) {
+          await starting;
+          server
+            ..answer = offline
+            ..gate = gate.future;
+          await clock.advance(day);
+        }
+        final before = server.calls;
+        fw.networkAvailable();
+        await clock.settle();
+        server
+          ..answer = serving({'a': true})
+          ..gate = null;
+        gate.complete();
+        await starting;
+        await clock.settle();
+        expect(server.calls, before + 1);
+        expect(read(), [true, 'TARGETING_MATCH']);
+      }
     });
 
     timed('the network comes back while nobody sees the app: one load when it '
@@ -332,6 +364,38 @@ void main() {
       expect(read(), [true, 'STALE']);
       expect(read('missing'), [false, 'STALE'], reason: 'as in 3.1');
     });
+
+    timed(
+      'a sign-in through the core client counts for reset() and identify()',
+      (clock) async {
+        await begin(isStored: true);
+        await fw.client!.identify('bob');
+        await clock.settle();
+        server.answer = serving({'a': false});
+        await fw.reset();
+        await clock.settle();
+        expect(server.targets.last, 'device');
+        expect(read(), [false, 'TARGETING_MATCH']);
+        final calls = server.calls;
+        await fw.reset();
+        expect(server.calls, calls, reason: 'nobody is signed in');
+
+        server.answer = serving({'a': true});
+        await fw.client!.identify('bob');
+        await clock.settle();
+        expect(store.text, isNotNull);
+        server.answer = offline;
+        await fw.reset();
+        await clock.settle();
+        expect(read(), gone);
+        expect(store.text, isNull);
+
+        await fw.identify('alice');
+        await fw.client!.identify('bob');
+        await fw.identify('alice');
+        expect(server.targets.last, 'alice');
+      },
+    );
 
     timed('the sign-in after a failed one is registered and loaded', (
       clock,
@@ -556,6 +620,34 @@ void main() {
   });
 
   group('failed loads', () {
+    timed('a direct refresh() of the core client reports its failure, and the '
+        'end of it', (clock) async {
+      final states = <StartState>[];
+      await begin();
+      final subscription = fw.changes.listen(states.add);
+      await clock.settle();
+      states.clear();
+      server.answer = offline;
+      await refresh();
+      await refresh();
+      await clock.settle();
+      expect(states, [StartState.stale]);
+      expect(fw.status.lastErrorKind, ErrorKind.network);
+      expect(log.containing('Could not reach'), hasLength(1));
+      server.answer = serving({'a': true});
+      await refresh();
+      await refresh();
+      await clock.settle();
+      expect(states, [StartState.stale, StartState.ready]);
+      expect(fw.status.problem, isNull);
+      server.answer = offline;
+      states.clear();
+      await fw.identify('alice');
+      await clock.settle();
+      expect(states, [StartState.stale], reason: 'one event');
+      await subscription.cancel();
+    });
+
     timed('an answer that says nothing about a control point keeps its last '
         'known result', (clock) async {
       for (final answer in <Map<String, Object?>>[
@@ -589,7 +681,7 @@ void main() {
     timed('maxAgeFor of one control point; the message says why', (
       clock,
     ) async {
-      await begin(cache: const CacheOptions(maxAgeFor: {'a': minute}));
+      await begin(cache: const FireweaveCacheOptions(maxAgeFor: {'a': minute}));
       server.answer = offline;
       await refresh();
       await clock.advance(minute - const Duration(milliseconds: 1));
@@ -621,7 +713,7 @@ void main() {
       await expectLater(
         adapter.prefetch(EvaluationContext(targetingKey: 'u')),
         throwsA(
-          isA<FireweaveError>()
+          isA<FireweaveStatusError>()
               .having((e) => e.kind, 'kind', ErrorKind.backendUnavailable)
               .having((e) => e.statusCode, 'statusCode', 400),
         ),
@@ -915,7 +1007,10 @@ void main() {
 
     timed('results larger than maxBytes stay in memory, with one line, and '
         'the older record goes away', (clock) async {
-      await begin(isStored: true, cache: const CacheOptions(maxBytes: 1000));
+      await begin(
+        isStored: true,
+        cache: const FireweaveCacheOptions(maxBytes: 1000),
+      );
       await clock.settle();
       expect(store.text, isNotNull);
       server.answer = serving({'a': false, 'big': 'é' * 300});
@@ -987,17 +1082,24 @@ void main() {
       clock,
     ) async {
       await begin();
-      await begin(refreshInterval: Duration.zero, cache: const CacheOptions());
+      await begin(
+        refreshInterval: Duration.zero,
+        cache: const FireweaveCacheOptions(),
+      );
       expect(log.lines, isEmpty);
       await begin(refreshInterval: minute);
       expect(log.containing('different configuration'), hasLength(1));
       await Fireweave.debugResetForTests();
       log = LogCapture();
-      const cache = CacheOptions(maxAgeFor: {'a': minute, 'b': minute});
+      const cache = FireweaveCacheOptions(
+        maxAgeFor: {'a': minute, 'b': minute},
+      );
       await begin(refreshInterval: minute, cache: cache);
       await begin(
         refreshInterval: minute,
-        cache: const CacheOptions(maxAgeFor: {'b': minute, 'a': minute}),
+        cache: const FireweaveCacheOptions(
+          maxAgeFor: {'b': minute, 'a': minute},
+        ),
       );
       expect(log.lines, isEmpty);
       await begin(refreshInterval: minute);
@@ -1008,7 +1110,7 @@ void main() {
       clock,
     ) async {
       await begin(
-        cache: const CacheOptions(
+        cache: const FireweaveCacheOptions(
           maxAge: Duration(seconds: 59),
           maxAgeFor: {'a': Duration(days: 31), 'b': minute},
           maxBytes: 0,

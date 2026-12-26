@@ -158,7 +158,7 @@ Future<void> startClient({
   LogSink? log,
   Duration? refreshInterval,
   bool stream = false,
-  CacheOptions? cache,
+  FireweaveCacheOptions? cache,
   ResultStore? resultStore,
   Map<String, String> defines = compiledDefines,
 }) {
@@ -310,7 +310,7 @@ abstract final class Fireweave {
     LogSink? log,
     Duration? refreshInterval,
     bool stream = false,
-    CacheOptions? cache,
+    FireweaveCacheOptions? cache,
     ResultStore? resultStore,
   }) => startClient(
     controlPoints: controlPoints,

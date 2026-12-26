@@ -62,6 +62,9 @@ final class KeepFresh {
   bool _isDue = false;
   bool _isLoading = false;
 
+  /// The network came back while a load ran.
+  bool _isNetworkBack = false;
+
   /// What the next load asks for: all, or these control points.
   bool _needsAll = false;
   Set<String> _named = <String>{};
@@ -104,6 +107,7 @@ final class KeepFresh {
   }
 
   void networkAvailable() {
+    _isNetworkBack = _isLoading;
     if (_hasFailed) {
       _loadAll();
     }
@@ -162,6 +166,8 @@ final class KeepFresh {
       _named = <String>{};
       if (_isVisible && !_isClosed) {
         await load(keys);
+        _needsAll |= _isNetworkBack && _hasFailed;
+        _isNetworkBack = false;
       } else {
         _isDue = true;
       }

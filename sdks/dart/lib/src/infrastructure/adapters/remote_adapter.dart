@@ -132,12 +132,12 @@ class FireweaveRemoteAdapter implements ControlPointsBackendAdapter {
 
     final status = response.statusCode;
     if (status < 200 || status > 299) {
-      throw FireweaveError(switch (status) {
+      throw FireweaveStatusError(switch (status) {
         401 => ErrorKind.authentication,
         403 => ErrorKind.authorization,
         429 => ErrorKind.rateLimited,
         _ => ErrorKind.backendUnavailable,
-      }, statusCode: status);
+      }, status);
     }
 
     final Object? parsed;

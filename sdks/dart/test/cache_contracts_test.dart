@@ -27,8 +27,6 @@ const Set<String> appOnly = <String>{
   'client-unchanged-3.1',
   'client-stream-timer',
   'client-interval-and-max-age',
-  // It counts no call in 3 minutes, and the server profile loads each 30
-  // seconds. The README does not name it.
   'client-stream-reopen/the-first-try-fails',
 };
 
@@ -50,11 +48,11 @@ abstract interface class Profile {
 Duration? _ms(Object? value) =>
     value == null ? null : Duration(milliseconds: value as int);
 
-app.CacheOptions? _cache(Json options) {
+app.FireweaveCacheOptions? _cache(Json options) {
   final cache = options['cache'] as Json?;
   return cache == null
       ? null
-      : app.CacheOptions(
+      : app.FireweaveCacheOptions(
           maxAge: _ms(cache['maxAgeMs']),
           maxAgeFor: (cache['maxAgeForMs'] as Json?)?.map(
             (key, value) => MapEntry(key, _ms(value)!),

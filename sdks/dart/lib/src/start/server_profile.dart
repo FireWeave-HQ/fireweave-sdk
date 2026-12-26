@@ -147,7 +147,7 @@ Future<void> startServer({
   LogSink? log,
   Duration refreshInterval = defaultServerRefreshInterval,
   bool stream = false,
-  CacheOptions? cache,
+  FireweaveCacheOptions? cache,
   ResultStore? resultStore,
 }) async {
   if (!hasDartIo) {
@@ -305,7 +305,7 @@ abstract final class Fireweave {
     LogSink? log,
     Duration refreshInterval = defaultServerRefreshInterval,
     bool stream = false,
-    CacheOptions? cache,
+    FireweaveCacheOptions? cache,
     ResultStore? resultStore,
   }) => startServer(
     controlPoints: controlPoints,

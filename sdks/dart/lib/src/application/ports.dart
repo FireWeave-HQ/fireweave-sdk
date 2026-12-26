@@ -42,7 +42,8 @@ class PartialPrefetch extends MapView<String, AdapterResolution> {
 /// lines. Every call may throw or never answer.
 ///
 /// The text contains no key and no `targetingKey`. Store it as it is, under one
-/// name.
+/// name. Use one object for the life of the app: its writes and deletes run in
+/// their order, those of two objects do not.
 abstract interface class ResultStore {
   /// The stored text, or `null` when none is stored.
   Future<String?> read();

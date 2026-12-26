@@ -118,8 +118,6 @@ enum ErrorKind {
 ///   whether this occurrence is specifically a missing targeting key
 ///   (`TARGETING_KEY_MISSING`) rather than a generic context failure
 ///   (`INVALID_CONTEXT`).
-///
-/// [statusCode] is the HTTP status of fw-server, when it answered.
 class FireweaveError implements Exception {
   FireweaveError(
     this.kind, {
@@ -127,7 +125,6 @@ class FireweaveError implements Exception {
     this.quotaLimited = false,
     this.initFatal = false,
     this.targetingKeyMissing = false,
-    this.statusCode,
   }) : message = _normalizeMessage(message ?? kind.defaultMessage);
 
   /// [ErrorKind.controlPointNotFound], optionally noting the backend reported quota
@@ -164,7 +161,6 @@ class FireweaveError implements Exception {
   final bool quotaLimited;
   final bool initFatal;
   final bool targetingKeyMissing;
-  final int? statusCode;
 
   /// Whether a later identical call may succeed without a configuration
   /// change (`contracts/errors.json`).
@@ -185,6 +181,14 @@ class FireweaveError implements Exception {
 
   @override
   String toString() => 'FireweaveError(${kind.wireName}: $message)';
+}
+
+/// An error status of fw-server. A class of its own, so that a class of an app
+/// that `implements FireweaveError` needs nothing new.
+final class FireweaveStatusError extends FireweaveError {
+  FireweaveStatusError(super.kind, this.statusCode);
+
+  final int statusCode;
 }
 
 /// The text a redacted value becomes (`contracts/errors.json`

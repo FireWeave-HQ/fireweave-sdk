@@ -3,8 +3,8 @@ library;
 
 /// How long last known results are used when a call to fw-server fails, and
 /// how much of them is stored. A value that is not set has its default.
-final class CacheOptions {
-  const CacheOptions({this.maxAge, this.maxAgeFor, this.maxBytes});
+final class FireweaveCacheOptions {
+  const FireweaveCacheOptions({this.maxAge, this.maxAgeFor, this.maxBytes});
 
   /// How long a result is used after a failed call: 1 minute to 30 days, and
   /// more than `refreshInterval`. Default 24 hours, or two `refreshInterval`
@@ -51,7 +51,7 @@ const Duration _day = Duration(hours: 24);
 ResolvedResults resolveResults({
   required Duration refreshInterval,
   required bool stream,
-  required CacheOptions? cache,
+  required FireweaveCacheOptions? cache,
   required int defaultMaxBytes,
 }) {
   final problems = <String>[];

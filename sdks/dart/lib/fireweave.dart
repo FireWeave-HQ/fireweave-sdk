@@ -79,6 +79,7 @@ export 'src/domain/errors.dart'
     show
         ErrorKind,
         FireweaveError,
+        FireweaveStatusError,
         controlPointMetadataErrorKindKey,
         redactSecrets;
 export 'src/domain/mode.dart' show Mode;

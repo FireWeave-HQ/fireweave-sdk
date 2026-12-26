@@ -55,7 +55,7 @@ export 'fireweave.dart'
         TargetKind,
         TransportResponse;
 export 'src/start/build_info.dart' show buildSdkChannel, buildSdkVersion;
-export 'src/start/cache_options.dart' show CacheOptions;
+export 'src/start/cache_options.dart' show FireweaveCacheOptions;
 export 'src/start/channel.dart' show SdkChannel;
 export 'src/start/client_profile.dart'
     show DeviceIdStore, Fireweave, FireweaveClientStart, fw;

@@ -27,7 +27,7 @@ void main() {
 
   Future<void> begin({
     Duration refreshInterval = defaultServerRefreshInterval,
-    CacheOptions? cache,
+    FireweaveCacheOptions? cache,
     ResultStore? resultStore,
   }) => Fireweave.start(
     key: 'project-api-key_s3cr3t',
@@ -41,24 +41,29 @@ void main() {
   );
 
   test('a wrong option is a Configuration error that names it', () async {
-    for (final (interval, cache, name) in <(Duration, CacheOptions, String)>[
-      (
-        const Duration(hours: 2),
-        const CacheOptions(maxAge: Duration(hours: 2)),
-        'refreshInterval',
-      ),
-      (
-        Duration.zero,
-        const CacheOptions(maxAge: Duration(seconds: 1)),
-        'cache.maxAge',
-      ),
-      (
-        Duration.zero,
-        const CacheOptions(maxAgeFor: {'a': Duration(days: 31)}),
-        "cache.maxAgeFor['a']",
-      ),
-      (Duration.zero, const CacheOptions(maxBytes: 0), 'cache.maxBytes'),
-    ]) {
+    for (final (interval, cache, name)
+        in <(Duration, FireweaveCacheOptions, String)>[
+          (
+            const Duration(hours: 2),
+            const FireweaveCacheOptions(maxAge: Duration(hours: 2)),
+            'refreshInterval',
+          ),
+          (
+            Duration.zero,
+            const FireweaveCacheOptions(maxAge: Duration(seconds: 1)),
+            'cache.maxAge',
+          ),
+          (
+            Duration.zero,
+            const FireweaveCacheOptions(maxAgeFor: {'a': Duration(days: 31)}),
+            "cache.maxAgeFor['a']",
+          ),
+          (
+            Duration.zero,
+            const FireweaveCacheOptions(maxBytes: 0),
+            'cache.maxBytes',
+          ),
+        ]) {
       await expectLater(
         begin(refreshInterval: interval, cache: cache),
         throwsA(
@@ -131,7 +136,7 @@ void main() {
     await begin();
     await begin(refreshInterval: Duration.zero);
     await expectLater(
-      begin(cache: const CacheOptions(maxBytes: 5)),
+      begin(cache: const FireweaveCacheOptions(maxBytes: 5)),
       throwsA(isA<FireweaveError>()),
     );
   });

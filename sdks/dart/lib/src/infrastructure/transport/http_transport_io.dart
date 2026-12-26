@@ -57,25 +57,35 @@ class IoStreamTransport implements StreamTransport {
     required String body,
   }) {
     final client = HttpClient();
-    return textStream((add) async {
-      final request = await client.postUrl(url);
-      headers.forEach(request.headers.set);
-      // A compressed answer can wait for more text.
-      request.headers.set(HttpHeaders.acceptEncodingHeader, 'identity');
-      request.add(utf8.encode(body));
-      final response = await request.close();
-      final status = response.statusCode;
-      if (status != 200 ||
-          response.headers.contentType?.mimeType != 'text/event-stream') {
-        throw StreamRefused(
-          status,
-          body: status == 503
-              ? await response.transform(utf8.decoder).join()
-              : '',
-        );
-      }
-      await response.forEach(add);
-    }, () => client.close(force: true));
+    var isClosed = false;
+    return textStream(
+      (add) async {
+        final request = await client.postUrl(url);
+        if (isClosed) {
+          return; // close() does not end a connection that is not there yet
+        }
+        headers.forEach(request.headers.set);
+        // A compressed answer can wait for more text.
+        request.headers.set(HttpHeaders.acceptEncodingHeader, 'identity');
+        request.add(utf8.encode(body));
+        final response = await request.close();
+        final status = response.statusCode;
+        if (status != 200 ||
+            response.headers.contentType?.mimeType != 'text/event-stream') {
+          throw StreamRefused(
+            status,
+            body: status == 503
+                ? await response.transform(utf8.decoder).join()
+                : '',
+          );
+        }
+        await response.forEach(add);
+      },
+      () {
+        isClosed = true;
+        client.close(force: true);
+      },
+    );
   }
 }
 

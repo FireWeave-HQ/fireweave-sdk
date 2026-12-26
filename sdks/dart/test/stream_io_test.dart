@@ -114,6 +114,18 @@ void main() {
     await subscription.cancel().timeout(const Duration(seconds: 5));
   });
 
+  test(
+    'a cancel before the connection is there: no request goes out',
+    () async {
+      var requests = 0;
+      handler = (_) => requests += 1;
+      final subscription = open().listen((_) => fail('no text'));
+      await subscription.cancel();
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+      expect(requests, 0);
+    },
+  );
+
   test('a refused connection is an error of the stream', () async {
     final port = server.port;
     await server.close(force: true);
