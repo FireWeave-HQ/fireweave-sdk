@@ -361,16 +361,8 @@ FIXTURES = [
 RESULTS = {
     fx["id"]: {"fixtureId": fx["id"], "status": fx["compatibility"][LANG], "cases": [], "message": ""} for fx in FIXTURES
 }
-#: The last read of this case (a 200 with the body `null`) expects the kind of Node 3.1, Internal. Python 3.1
-#: gives MalformedResponse, and RC-11 keeps that. Strict: it says so when the fixture is corrected.
-NODE_KIND = pytest.mark.xfail(strict=True, reason="cache-no-result expects the error kind of Node for a null body")
 CASES = [
-    pytest.param(
-        fx,
-        case,
-        id=f"{fx['id']}: {case['name']}",
-        marks=[NODE_KIND] if case["name"] == "without-a-last-known-result" else [],
-    )
+    pytest.param(fx, case, id=f"{fx['id']}: {case['name']}")
     for fx in FIXTURES
     if fx["compatibility"][LANG] == "pass"
     for case in fx["cases"]

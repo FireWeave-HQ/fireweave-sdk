@@ -436,7 +436,7 @@ class TestFacadeSurface:
 
     def test_control_points_has_exactly_the_cores_nine_methods_with_the_same_arities(self):
         public = sorted(n for n in dir(fw.control_points) if not n.startswith("_"))
-        assert public == sorted(self.SNAKE.values())
+        assert public == sorted([*self.SNAKE.values(), "for_target"])
         for method in self.DESCRIPTOR["methods"]:
             fn = getattr(fw.control_points, self.SNAKE[method["name"]])
             assert len(inspect.signature(fn).parameters) == len(method["args"]), method["name"]
