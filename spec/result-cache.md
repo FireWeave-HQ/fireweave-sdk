@@ -72,7 +72,7 @@ The customer sets them at start. Names follow each language (`refreshIntervalMs`
 | `stream` | one connection that announces each change (section 8) | off | |
 | `cache.maxAge` | how long a result is used after a failed call | 24 hours, or two `refreshInterval` if that is more | 1 minute to 30 days, and more than `refreshInterval` |
 | `cache.maxAgeFor` | another `maxAge` for one control point | none | those of `maxAge` |
-| `cache.maxEntries` | number of results in memory; server SDKs only | 10,000: that is 50 users with 200 control points each | 1 or more |
+| `cache.maxEntries` | number of results in memory; server SDKs only | 10,000: about 50 users with 200 control points each (the list of a `forTarget` call is one more entry) | 1 or more |
 | `cache.maxBytes` | size of the results | 10 MB (10,000,000) on a server, 1 MB (1,000,000) in an app | 1 or more |
 
 - **[RC-10]** A value outside the limits is a `Configuration` error at start in a server profile. The
