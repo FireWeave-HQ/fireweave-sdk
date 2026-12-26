@@ -42,8 +42,6 @@ export class InMemoryWebAdapter implements WebBackendAdapter {
 
   private flags: Map<string, InMemoryFlagDefinition>;
   private fault: InMemoryFault | undefined;
-  private readonly exposures: Exposure[] = [];
-  private readonly signals: Signal[] = [];
   private closed = false;
 
   constructor(options: InMemoryWebAdapterOptions = {}) {
@@ -89,24 +87,24 @@ export class InMemoryWebAdapter implements WebBackendAdapter {
     return out;
   }
 
-  recordExposure(exposure: Exposure): void {
-    this.exposures.push(exposure);
-  }
+  /** @deprecated Does nothing. */
+  recordExposure(_exposure: Exposure): void {}
 
+  /** @deprecated Always empty. */
   getExposures(): readonly Exposure[] {
-    return this.exposures;
+    return [];
   }
 
-  recordSignal(signal: Signal): void {
-    this.signals.push(signal);
-  }
+  /** @deprecated Does nothing. */
+  recordSignal(_signal: Signal): void {}
 
+  /** @deprecated Always empty. */
   getSignals(): readonly Signal[] {
-    return this.signals;
+    return [];
   }
 
   async flush(): Promise<void> {
-    // no-op: telemetry stays queryable for tests
+    // nothing is buffered
   }
 
   async shutdown(): Promise<void> {
@@ -122,7 +120,7 @@ export class InMemoryWebAdapter implements WebBackendAdapter {
       remoteEvaluation: false,
       localEvaluation: false,
       localOnly: true,
-      exposureEmission: true,
+      exposureEmission: false,
       sideEffectFreeReads: true,
       groupAnalytics: false,
     };

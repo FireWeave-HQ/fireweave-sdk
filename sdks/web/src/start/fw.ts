@@ -76,6 +76,16 @@ export interface FireweaveWebStart {
   shutdown(): Promise<void>;
 }
 
+/** The type of `fw`. Its own type, so a fake of `FireweaveWebStart` that an app wrote for 3.1 still compiles. */
+export interface FireweaveBrowserStart extends FireweaveWebStart {
+  /**
+   * Called after a load that changed at least one value, with the keys of these
+   * control points. The first load is not a change: use `ready` or `subscribe`.
+   * Returns unsubscribe.
+   */
+  onChange(listener: (keys: readonly string[]) => void): () => void;
+}
+
 function errorDecision(controlPointKey: string, defaultValue: JsonValue, err: FireweaveError): Decision {
   return {
     controlPointKey,
@@ -152,7 +162,7 @@ async function switchTo(key: string): Promise<void> {
   }
 }
 
-export const fw: FireweaveWebStart = Object.freeze({
+export const fw: FireweaveBrowserStart = Object.freeze({
   controlPoints: Object.freeze(controlPoints),
 
   identify(targetingKey: string, properties?: Record<string, JsonValue>, options: IdentifyOptions = {}): Promise<RegisterTargetResult> {
@@ -212,6 +222,14 @@ export const fw: FireweaveWebStart = Object.freeze({
     s.listeners.add(listener);
     return () => {
       s.listeners.delete(listener);
+    };
+  },
+
+  onChange(listener: (keys: readonly string[]) => void): () => void {
+    const listeners = (slot().changeListeners ??= new Set());
+    listeners.add(listener);
+    return () => {
+      listeners.delete(listener);
     };
   },
 
