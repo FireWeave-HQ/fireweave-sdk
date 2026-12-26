@@ -31,8 +31,8 @@ also pass on the code before the cache.
 
 | `do` | Meaning |
 | --- | --- |
-| `answer` | From now on fw-server answers evaluate like this. `decisions` maps a control point to its value: `found: true`, `enabled: true`, `reason: TARGETING_MATCH`. A key that was asked and is not there gets `found: false`; without keys the answer has only `decisions`. `status` without `decisions` is a refusal. `html` is a 200 with an HTML page. `networkError` is no answer. `quotaLimited` puts that field into the answer. `body` is a 200 with exactly this JSON. With `targetingKey` it is only for that target. |
-| `read` | One read with the details form. `times` repeats it; `together` starts all at the same time. `on` reads from the `forTarget` result of that name, without a call. A client fixture has no `context`. |
+| `answer` | From now on fw-server answers evaluate like this. `decisions` maps a control point to its value: `found: true`, `enabled: true`, `reason: TARGETING_MATCH`. A key that was asked and is not there gets `found: false`; without keys the answer has only `decisions`. `status` without `decisions` is a refusal. `html` is a 200 with an HTML page. `networkError` is no answer. `quotaLimited` puts that field into the answer. `body` is a 200 with exactly this JSON. `hang` never answers: the caller must cancel. With `targetingKey` it is only for that target; with `key` it is only for a request that asks for that one control point. An answer for all removes these. |
+| `read` | One read with the details form. `times` repeats it; `together` starts all at the same time. `contexts` reads one time for each context, all at the same time. `cancel` cancels the read while its call has no answer. `on` reads from the `forTarget` result of that name, without a call. A client fixture has no `context`. |
 | `forTarget` | Keep the result under the name `as`. With `times`, keep the last. |
 | `load` | Client only: the first one starts the SDK for this target, a later one loads again. |
 | `advance` | Move the clock, run the timers that are due, and wait until the SDK is idle. |

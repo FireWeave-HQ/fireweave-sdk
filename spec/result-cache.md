@@ -65,18 +65,19 @@ The customer sets them at start. Names follow each language (`refreshIntervalMs`
 
 | Option | Sets | Default | Limits |
 | --- | --- | --- | --- |
-| `refreshInterval` | how long a result is new | see RC-2. With `stream`: 30 seconds on a server, 5 minutes in an app | 30 seconds to 24 hours and less than `maxAge`, or `0` |
+| `refreshInterval` | how long a result is new | see RC-2. With `stream`: 30 seconds on a server, 5 minutes in an app | 30 seconds to 24 hours, or `0` |
 | `stream` | one connection that announces each change (section 8) | off | |
-| `cache.maxAge` | how long a result is used after a failed call | 24 hours | 1 minute to 30 days |
+| `cache.maxAge` | how long a result is used after a failed call | 24 hours, or two `refreshInterval` if that is more | 1 minute to 30 days, and more than `refreshInterval` |
 | `cache.maxAgeFor` | another `maxAge` for one control point | none | those of `maxAge` |
 | `cache.maxEntries` | number of results in memory; server SDKs only | 10,000: that is 50 users with 200 control points each | 1 or more |
 | `cache.maxBytes` | size of the results | 10 MB (10,000,000) on a server, 1 MB (1,000,000) in an app | 1 or more |
 
 - **[RC-10]** A value outside the limits is a `Configuration` error at start in a server profile. The
   message names the option. In an app it is one log line, and the default applies.
-- **[RC-30]** `refreshInterval` must be less than `maxAge`, also less than the default `maxAge`: else a result
-  is too old at its first failed refresh. In a server profile it is a `Configuration` error, in an app one
-  log line and the default `maxAge`. `maxAgeFor` can be shorter than `refreshInterval`: a result that is
+- **[RC-30]** A `maxAge` that the customer sets must be more than `refreshInterval`: else a result is too old
+  at its first failed refresh. In a server profile it is a `Configuration` error, in an app one log line and
+  the default `maxAge`. The default is never too short: it is the larger of 24 hours and two
+  `refreshInterval`, so an app that already has an interval of 25 hours (RC-7) starts as before. `maxAgeFor` can be shorter than `refreshInterval`: a result that is
   still new is given without a look at `maxAge` or `maxAgeFor`.
 
 With `stream` in an app the timer is there for a message that got lost: without it the app would keep the
@@ -128,25 +129,32 @@ control point:
 
 A cancel by the caller ends the call of that caller only. It starts no wait.
 
-**The wait of step 2 [RC-15].** It lasts 30 seconds. "Target" is the target with its attributes and groups:
-200 control points of one target that fail together are one failure.
+**The wait of step 2 [RC-15].** It lasts 30 seconds. Its state is kept **for each control point**: failures of
+one control point never hold back another one, because one can answer 502 while the other answers 200. The
+call without keys of `forTarget` counts as one more control point. "Target" is the target with its
+attributes and groups. For one control point:
 
 - A failed call for a target that **has** a result: this target waits alone. Only its own success, a stream
   message or a stream that opens ends this wait early.
-- A second, different target fails, and no call succeeded since the failure of the first: it is an outage, and
-  **all** targets wait. A call that succeeds ends this wait. The targets that failed go on waiting alone.
+- A second, different target fails, and no call for this control point succeeded since the failure of the
+  first: it is an outage, and **all** targets wait. A call that succeeds ends this wait. The targets that
+  failed go on waiting alone.
 - A target counts for this only with its first failure since its own last success. So targets that always
   fail cannot hold back the others again and again.
 - A target without a result never counts and never waits. It calls at each read, as in 3.1.
 - When a wait is over and there was no success, **one** read asks fw-server, and the wait starts again for the
   others until this read has its answer. So not all reads hang on a server that is still down. After the wait
-  of all, only a target that did not fail itself asks for the others; when its call fails too, it is one of
-  the targets that failed. A target that failed asks only for itself.
+  of all, only a target that did not fail itself asks for the others. A target that failed asks only for
+  itself.
+- A read that asked for the others and ended without a success, in **any** way (a failed call, a 400, a cancel,
+  an error of the transport), is one of the targets that failed: it does not ask first again.
 - A failure during an active wait does not make this wait longer.
+- The state is there only while a control point has a failure and no success since. It goes away with a
+  success, with the result it belongs to, and with a 401.
 
 The time of a result starts when its answer arrives. On a server a monotonic clock is enough. In an app the
-clock must also count while the device sleeps: `ContinuousClock` in Swift. Dart has no such clock: use the
-wall clock, and an age below zero counts as old. A caller can change an object that it got without a
+clock must also count while the device sleeps: `ContinuousClock` in Swift. The web and Dart have no such
+clock: they use the wall clock (`Date.now()` in the web) for all ages, and an age below zero counts as old. A caller can change an object that it got without a
 change to the cache.
 
 After a fork (Python) the child gets a new lock, an empty cache and its own stream.
@@ -186,15 +194,19 @@ Results in a server SDK are only in memory. After a restart the cache is empty.
 - **[RC-24]** A read answers at once from the results of the one target. It never makes a call.
 - **[RC-25]** After a failed load the reads give the last known results with `STALE`, until `maxAge`. The
   next load that succeeds replaces them.
-- **[RC-26]** With a `refreshInterval`, the SDK loads again at each interval. After a failure it tries again
+- **[RC-26]** With a `refreshInterval`, the SDK loads again at each interval. Each load, whatever started it,
+  starts the timer again. After a failure it tries again
   at the next interval, or at once when the network is back. The wait of section 4 is not for a client.
 - **[RC-32]** An app loads at a timer only while a person can see it, and closes the stream while nobody can.
-  When it comes back it loads one time and opens the stream. How the SDK knows it:
+  When it comes back it loads one time in total, also when the stream opens again. How the SDK knows it:
   - web: `visibilitychange` for the screen, `online` for the network;
   - Swift: the notifications of UIKit or AppKit, and `NWPathMonitor`, where the platform has them;
   - Dart does not know Flutter: the app calls `setForeground(bool)` and `networkAvailable()`.
+    `networkAvailable()` loads at once when the last load failed, with any options, because it is a new
+    function. When the last load succeeded it does nothing.
 
-  This holds only with a `refreshInterval` or with `stream`. Without them an app loads as in 3.1.
+  The rest of this rule holds only with a `refreshInterval` or with `stream`. Without them an app loads as
+  in 3.1.
 - **[RC-27]** `onChange` gives the keys of the control points with a different value. The same values
   after a refresh are not a change.
 - **[RC-28]** `reset()` deletes the results. When the target changes during a load, the answer
@@ -206,8 +218,9 @@ Results in a server SDK are only in memory. After a restart the cache is empty.
   - Dart: only with a `resultStore` that the app gives.
 
   A record is for one key, url, environment and target. `reset`, `forget` and another target delete it. A
-  record larger than `maxBytes` is not stored; the results stay in memory, with one log line. After a start
-  without a network the reads give the stored results with `STALE`, until `maxAge`. This is a part of RC-3.
+  record larger than `maxBytes` is not stored; the results stay in memory, with one log line. It has a wall-clock
+  time, and an age below zero counts as old. While the first load runs, a read gives what 3.1 gives. Only when
+  that load failed do the reads give the stored results with `STALE`, until `maxAge`. This is a part of RC-3.
 
 ## 8. The stream
 
@@ -225,7 +238,8 @@ announces the **names** of the control points that changed, never a value.
 - **[ST-4]** A stream is **open** at its first byte, not at its headers: fw-server sends a comment line at once,
   and a proxy can hold the data back. When a stream opens, a server SDK treats all results as not new, because
   it possibly missed a message; this also ends each wait of section 4. A client SDK loads nothing at the
-  first opening after a load that succeeded. At each later opening it loads one time.
+  first opening after a load that succeeded. At each later opening it loads one time, but not a second time when the app just
+  came back and loads for that (RC-32).
 - **[ST-5]** After a stream that was open for 30 seconds or more ends, the SDK opens it again after a random
   time from 0 to 20 seconds, never at once. It does the same after a 503 with the error `SERVER_STOPPING`.
 - **[ST-6]** 30 seconds without a byte (two missed heartbeats) end the stream, also before the first byte.

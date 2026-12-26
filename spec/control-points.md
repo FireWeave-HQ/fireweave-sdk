@@ -74,7 +74,7 @@ MUST stay distinguishable.
 
 **A failed call gives the last known result.** Every SDK keeps the results it got and MUST NOT
 discard them when a later call fails: a failed or timed-out call serves them with reason `STALE`
-until they are older than `maxAge` (24 hours by default), and the next successful call replaces
+until they are older than `maxAge` (24 hours or more by default), and the next successful call replaces
 them. Switching every read to its default on one 429, 5xx or network blip would roll every user
 back at once; that is a worse outcome than serving decisions that are a little old, and it is
 exactly what `STALE` exists to report. Only a control point with no earlier success, or with a last
