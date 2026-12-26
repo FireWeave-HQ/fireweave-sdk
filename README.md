@@ -312,3 +312,7 @@ await fw.shutdown();
 ```
 
 </details>
+
+## Read from memory and follow changes
+
+A server can read results from memory, get all control points of one user with one call, and hear about each change in about 1 second. When a call to FireWeave fails, reads give the last known result. How to set this up: [Results in memory](docs/remote.md#results-in-memory). The options of each language are in its README: [Node](sdks/node/README.md) · [Web](sdks/web/README.md) · [Python](sdks/python/README.md) · [Go](sdks/go/README.md) · [Java](sdks/java/README.md) · [Rust](sdks/rust/README.md) · [Dart](sdks/dart/README.md).
