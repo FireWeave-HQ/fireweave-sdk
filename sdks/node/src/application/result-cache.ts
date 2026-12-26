@@ -41,14 +41,15 @@ interface Wait {
   /** A later stream message ends it. */
   readonly since: number;
   readonly error: FireweaveError;
+  /** The target whose read asks fw-server while the others wait again. */
+  readonly asks?: string;
 }
 
 /** A target that has results. */
 interface Target {
   /** Its control points in the cache. */
   readonly keys: Set<string>;
-  /** Its last call failed, and no other target was waiting then. */
-  failing: boolean;
+  /** Its own wait. It is there, also when it is over, while the last call of this target failed. */
   wait?: Wait;
 }
 
@@ -80,6 +81,8 @@ export class ResultCache {
   private cleared = 0;
   /** The wait of all targets. */
   private wait: Wait | undefined;
+  /** A target failed for the first time, and no call succeeded since. */
+  private inDoubt = false;
 
   constructor(adapter: BackendAdapter, options: ResultOptions = {}) {
     this.adapter = adapter;
@@ -153,7 +156,8 @@ export class ResultCache {
 
   /** A stream message: these results, or all, are not new any more. */
   invalidate(keys?: readonly string[]): void {
-    this.changedAny = ++this.counter; // fw-server is there again: this also ends each wait
+    this.changedAny = ++this.counter; // fw-server is there again: this also ends each own wait
+    this.wait = undefined;
     if (keys === undefined) {
       this.changedAll = this.changedAny;
       this.changed.clear();
@@ -167,6 +171,7 @@ export class ResultCache {
     this.entries.clear();
     this.targets.clear();
     this.wait = undefined;
+    this.inDoubt = false;
     this.bytes = 0;
     this.cleared = ++this.counter;
   }
@@ -175,24 +180,34 @@ export class ResultCache {
     return entry.call > changed && age(entry.at) < this.refreshIntervalMs;
   }
 
-  /** RC-15: the error behind the wait of all targets, or of this one. Without a refresh interval no read waits. */
+  /**
+   * RC-15: the error behind the wait of all targets, or of this one. When the
+   * wait is over with no success, this read asks fw-server, and the wait starts
+   * again for the others: they do not all hang on a server that is still down.
+   */
   private waiting(target: string): FireweaveError | undefined {
-    if (this.isActive(this.wait)) return this.wait.error;
-    const own = this.targets.get(target)?.wait;
-    return this.isActive(own) ? own.error : undefined;
+    if (this.refreshIntervalMs === 0) return undefined;
+    const { wait } = this;
+    if (wait !== undefined && this.isActive(wait)) return wait.error;
+    const known = this.targets.get(target);
+    const own = known?.wait;
+    if (own !== undefined && this.isActive(own)) return own.error;
+    const again = { at: performance.now(), since: ++this.counter };
+    // A target that failed itself asks only for itself: it is no proof for the others.
+    if (known !== undefined && own !== undefined) known.wait = { ...own, ...again };
+    else if (wait !== undefined) this.wait = { ...wait, ...again, asks: target };
+    return undefined;
   }
 
-  private isActive(wait: Wait | undefined): wait is Wait {
-    return wait !== undefined && wait.since > this.changedAny && age(wait.at) < Math.min(this.refreshIntervalMs, SHORTEST_REFRESH_MS);
+  private isActive(wait: Wait): boolean {
+    return wait.since > this.changedAny && age(wait.at) < SHORTEST_REFRESH_MS;
   }
 
-  /** The target is good again, and fw-server answers. A target that keeps failing goes on waiting alone. */
+  /** The target is good again, and fw-server answers. Other targets that failed go on waiting alone. */
   private succeeded(target: string): void {
     this.wait = undefined;
-    const known = this.targets.get(target);
-    if (known === undefined) return;
-    known.failing = false;
-    delete known.wait;
+    this.inDoubt = false;
+    delete this.targets.get(target)?.wait;
   }
 
   /** RC-16: with a refresh interval, the same question at the same time is one call. */
@@ -231,7 +246,7 @@ export class ResultCache {
     this.bytes += size;
     const known = this.targets.get(target);
     if (known !== undefined) known.keys.add(key);
-    else this.targets.set(target, { keys: new Set([key]), failing: false });
+    else this.targets.set(target, { keys: new Set([key]) });
     for (const oldest of this.entries.keys()) {
       if (this.entries.size <= this.maxEntries && this.bytes <= this.maxBytes) break;
       const end = oldest.indexOf('\n') + 1;
@@ -261,9 +276,9 @@ export class ResultCache {
   /**
    * The error of a failed call, noted for the wait. Any other error is thrown.
    *
-   * The first failure of a target with a result holds back all targets, because
-   * it can be an outage. When the same target fails again after that, it is the
-   * target: only it waits, also while other targets succeed.
+   * The target waits alone. When it is the second target that fails for the
+   * first time with no success in between, it is an outage and all targets
+   * wait. A target that keeps failing does not count again.
    */
   private failed(target: string, reason: unknown, signal?: AbortSignal): FireweaveError {
     const error = isFireweaveError(reason) ? reason : new FireweaveError('Internal', { cause: reason });
@@ -273,11 +288,18 @@ export class ResultCache {
     }
     if (NOT_A_FAILED_CALL.has(error.kind) || (error.cause as { status?: number } | undefined)?.status === 400) throw error;
     const known = this.targets.get(target);
-    if (known === undefined || signal?.aborted === true || this.isActive(this.wait)) return error;
+    if (known === undefined || signal?.aborted === true || (known.wait !== undefined && this.isActive(known.wait))) return error;
     const wait = { at: performance.now(), since: ++this.counter, error };
-    if (!known.failing) this.wait = wait;
-    else if (!this.isActive(known.wait)) known.wait = wait;
-    known.failing = true;
+    if (this.wait !== undefined && this.isActive(this.wait)) {
+      // Calls that were on their way say nothing new. The one that asked for all does.
+      if (this.wait.asks === target) known.wait = wait;
+      return error;
+    }
+    if (known.wait === undefined) {
+      if (this.inDoubt) this.wait = wait;
+      this.inDoubt = true;
+    }
+    known.wait = wait;
     return error;
   }
 

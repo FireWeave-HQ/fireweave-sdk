@@ -98,13 +98,18 @@ describe('ResultCache', () => {
     const failed = keys.map((key) => cache.resolve(key, user));
     for (const call of calls.slice(4)) call.reject(network());
     assert.deepEqual((await Promise.all(failed)).map((r) => r.reason), ['STALE', 'STALE', 'STALE']);
-    clock = 60_000;
     const good = cache.resolve('a', { targetingKey: 'u-2', attributes: {} });
-    assert.equal(calls.length, 8, 'the wait of all is over after 30 seconds');
+    assert.equal(calls.length, 8, 'the other target does not wait');
     calls[7]!.resolve(found(true));
     await good;
-    void cache.resolve('a', user);
-    assert.equal(calls.length, 9, 'the target does not wait alone: it failed one time');
+    clock = 60_000;
+    const [asks, waits] = [cache.resolve('a', user), cache.resolve('b', user)];
+    assert.equal(calls.length, 9, 'after the wait one read asks');
+    assert.equal((await waits).reason, 'STALE');
+    calls[8]!.resolve(found(false));
+    assert.equal((await asks).value, false);
+    void cache.resolve('b', user);
+    assert.equal(calls.length, 10, 'its success ends the wait');
     mock.restoreAll();
   });
 
