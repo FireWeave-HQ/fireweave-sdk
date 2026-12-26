@@ -1,4 +1,4 @@
-package remote_test
+package fwserver_test
 
 // What contracts/cache/stream-*.json cannot say: odd bytes, faulty parts and a
 // real connection (node: test/unit/stream.test.ts).
@@ -16,12 +16,11 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/FireWeave-HQ/fireweave-sdk/sdks/go/v3/domain"
-	"github.com/FireWeave-HQ/fireweave-sdk/sdks/go/v3/infrastructure/adapters/remote"
+	"github.com/FireWeave-HQ/fireweave-sdk/sdks/go/v3/internal/fwserver"
 )
 
-func quiet() remote.StreamOptions {
-	return remote.StreamOptions{OnChange: func([]string) {}, OnUnauthorized: func() {}, Log: func(string) {}, Random: func() float64 { return 1 }}
+func quiet() fwserver.StreamOptions {
+	return fwserver.StreamOptions{OnChange: func([]string) {}, OnUnauthorized: func() {}, Log: func(string) {}, Random: func() float64 { return 1 }}
 }
 
 func TestStreamReadsMessagesThatArriveInPieces(t *testing.T) {
@@ -31,11 +30,11 @@ func TestStreamReadsMessagesThatArriveInPieces(t *testing.T) {
 		var body string
 		messages := ": ok\n\nevent: change\r\ndata: {\"keys\":[\"a\"],\r\ndata: \"spreadMs\":0}\r\n\r\nevent: other\ndata: {}\n\n" +
 			"event: change\ndata: not json\n\nevent: change\ndata: {\"keys\":[],\"spreadMs\":0}\n\nevent: change\ndata: {\"spreadMs\":0}\n\n"
-		a := newAdapter(t, remote.Config{HTTPClient: &http.Client{Transport: roundTrip(func(req *http.Request) (*http.Response, error) {
+		a := newClient(fwserver.Client{HTTP: &http.Client{Transport: roundTrip(func(req *http.Request) (*http.Response, error) {
 			got = req
 			raw, _ := io.ReadAll(req.Body)
 			body = string(raw)
-			return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"text/event-stream; charset=utf-8"}},
+			return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"Text/Event-Stream; charset=utf-8"}},
 				Body: io.NopCloser(iotest.OneByteReader(strings.NewReader(messages)))}, nil
 		})}})
 		opts := quiet()
@@ -56,7 +55,7 @@ func TestStreamReadsMessagesThatArriveInPieces(t *testing.T) {
 
 func TestAPageIsNoStream(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		a := newAdapter(t, remote.Config{HTTPClient: &http.Client{Transport: roundTrip(func(*http.Request) (*http.Response, error) {
+		a := newClient(fwserver.Client{HTTP: &http.Client{Transport: roundTrip(func(*http.Request) (*http.Response, error) {
 			return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"text/html"}}, Body: io.NopCloser(strings.NewReader("<html></html>"))}, nil
 		})}})
 		opts := quiet()
@@ -71,7 +70,7 @@ func TestAPageIsNoStream(t *testing.T) {
 func TestAFaultyTransportOrLogDoesNotEndTheProcess(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		opened, lines := 0, 0
-		a := newAdapter(t, remote.Config{HTTPClient: &http.Client{Transport: roundTrip(func(*http.Request) (*http.Response, error) {
+		a := newClient(fwserver.Client{HTTP: &http.Client{Transport: roundTrip(func(*http.Request) (*http.Response, error) {
 			opened++
 			panic("a faulty transport")
 		})}})
@@ -115,8 +114,8 @@ func TestTheStreamHasItsOwnConnection(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	a := newAdapter(t, remote.Config{APIURL: srv.URL, RequestTimeout: 50 * time.Millisecond})
-	if _, _, err := a.Ask(context.Background(), domain.NewEvaluationContext("u-1", nil)); err != nil {
+	a := newClient(fwserver.Client{BaseURL: srv.URL, HTTP: &http.Client{}, OwnHTTP: true, Timeout: 50 * time.Millisecond})
+	if _, _, err := a.Ask(context.Background(), user); err != nil {
 		t.Fatal(err)
 	}
 	changes := make(chan []string, 10)

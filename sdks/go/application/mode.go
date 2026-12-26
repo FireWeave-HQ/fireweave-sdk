@@ -10,6 +10,7 @@ import (
 	"github.com/FireWeave-HQ/fireweave-sdk/sdks/go/v3/domain"
 	"github.com/FireWeave-HQ/fireweave-sdk/sdks/go/v3/infrastructure/adapters/local"
 	"github.com/FireWeave-HQ/fireweave-sdk/sdks/go/v3/infrastructure/adapters/remote"
+	"github.com/FireWeave-HQ/fireweave-sdk/sdks/go/v3/internal/fwserver"
 )
 
 // Init — the single SDK entry point (spec/modes.md).
@@ -87,9 +88,6 @@ type Options struct {
 	// Log is the sink for the one line about a change stream that is not
 	// available. Default: log.Print.
 	Log func(string)
-	// OnFailedCall hears of each evaluate call that failed, also when the read
-	// gets the last known result. It runs in the goroutine of the read.
-	OnFailedCall func(*domain.Error)
 }
 
 // Init builds the adapter matching options.Mode and brings a Client to
@@ -110,7 +108,7 @@ func Init(options Options) (*Client, error) {
 	if err := domain.ValidateInitOptions(options.Mode, options.APIKey, options.APIURL); err != nil {
 		return nil, err
 	}
-	interval, limits, err := domain.ResolveResultOptions(options.RefreshInterval, options.Stream, options.Cache)
+	interval, limits, err := resolveResultOptions(options.RefreshInterval, options.Stream, options.Cache)
 	if err != nil {
 		return nil, err
 	}
@@ -153,19 +151,31 @@ func initRemote(options Options, interval time.Duration, limits CacheOptions, te
 		RequestTimeout: test.timeout,
 	})
 	runtime := NewRuntime(adapter, Config{})
-	runtime.results = newResultCache(adapter, interval, limits, options.OnFailedCall)
 	if err := runtime.Initialize(context.Background()); err != nil {
 		return nil, err
 	}
+	life, end := context.WithCancel(context.Background())
+	runtime.endCalls = end
+	server := fwserver.Of(adapter)
+	runtime.results = newResultCache(life, server, interval, limits)
 	if options.Stream {
-		ctx, stop := context.WithCancel(context.Background())
-		runtime.stopStream = stop
-		go followChanges(ctx, adapter, runtime.results, options.Log, test.random)
+		go followChanges(life, server, runtime.results, options.Log, test.random)
 	}
 	return NewClient(runtime), nil
 }
 
-func followChanges(ctx context.Context, adapter *remote.Adapter, results *resultCache, logSink func(string), random func() float64) {
+// ownCache gives ForTarget of a runtime that was built by hand on the remote
+// adapter: a cache for one answer, because such a runtime keeps no results.
+func ownCache(adapter BackendAdapter) *resultCache {
+	server := fwserver.Of(adapter)
+	if server == nil {
+		return nil
+	}
+	interval, limits, _ := resolveResultOptions(nil, false, CacheOptions{})
+	return newResultCache(context.Background(), server, interval, limits)
+}
+
+func followChanges(ctx context.Context, server *fwserver.Client, results *resultCache, logSink func(string), random func() float64) {
 	if logSink == nil {
 		logSink = func(line string) { log.Print(line) }
 	}
@@ -174,7 +184,7 @@ func followChanges(ctx context.Context, adapter *remote.Adapter, results *result
 		logSink("[fireweave] Stream has no effect with a RefreshInterval of 0, because each read already asks fw-server. Remove RefreshInterval, or set it to 30 seconds or more.")
 		return
 	}
-	adapter.FollowChanges(ctx, remote.StreamOptions{
+	server.FollowChanges(ctx, fwserver.StreamOptions{
 		OnChange:       results.changes,
 		OnUnauthorized: results.deleteAll,
 		Log:            logSink,

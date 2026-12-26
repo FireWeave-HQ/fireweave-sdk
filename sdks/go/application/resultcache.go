@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/FireWeave-HQ/fireweave-sdk/sdks/go/v3/domain"
+	"github.com/FireWeave-HQ/fireweave-sdk/sdks/go/v3/internal/answers"
 )
 
 // allKeys stands for "all control points" where a control point key stands
@@ -22,14 +23,17 @@ const (
 )
 
 // asker makes one evaluate call for the given control points of a target, or
-// for all of them without keys (the remote adapter).
+// for all of them without keys (fwserver.Client).
 type asker interface {
-	Ask(ctx context.Context, evalCtx domain.EvaluationContext, keys ...string) (answers map[string]domain.Answer, quotaLimited bool, err *domain.Error)
+	Ask(ctx context.Context, target answers.Target, keys ...string) (said map[string]answers.Answer, quotaLimited bool, err *domain.Error)
 }
 
-// place is one control point (or allKeys, or server) of one target. The target
-// is the JSON of its whole context, so its attributes and groups count.
-type place struct{ target, key string }
+// place is one control point (or allKeys, or server) of one target, with its
+// attributes and groups.
+type place struct {
+	target answers.Target
+	key    string
+}
 
 // result is one answer as JSON, so a caller that changes its value cannot
 // change the cache.
@@ -38,7 +42,7 @@ type result struct {
 	found bool
 }
 
-func toResult(answer domain.Answer) result {
+func toResult(answer answers.Answer) result {
 	raw, _ := json.Marshal(answer) // it comes from JSON
 	return result{raw, answer.Found}
 }
@@ -75,7 +79,7 @@ func (o outcome) decision(req domain.ResolveRequest) domain.Decision {
 		}
 		return domain.ErrorDecision(req.ControlPointKey, req.DefaultValue, o.err, meta)
 	}
-	var answer domain.Answer
+	var answer answers.Answer
 	dec := json.NewDecoder(bytes.NewReader(o.json))
 	dec.UseNumber()
 	_ = dec.Decode(&answer) // the cache wrote it
@@ -103,7 +107,7 @@ func (r results) decision(req domain.ResolveRequest) domain.Decision {
 	return r.miss.decision(req)
 }
 
-var notFound = outcome{result: toResult(domain.Answer{})}
+var notFound = outcome{result: toResult(answers.Answer{})}
 
 // wait: reads give last known results without a call until at is 30 seconds
 // ago (RC-15), or a stream message comes after since.
@@ -111,7 +115,7 @@ type wait struct {
 	at      time.Time
 	since   int
 	failure failure
-	asks    string // the target whose read asks fw-server while the others wait again
+	asks    answers.Target // the target whose read asks fw-server while the others wait again
 }
 
 // openCall is a call without an answer yet. results is set before done closes.
@@ -132,15 +136,13 @@ type resultCache struct {
 	source  asker
 	refresh time.Duration
 	limits  domain.CacheOptions
-	// onFailure hears of each failed call, also when the read gets a last
-	// known result.
-	onFailure func(*domain.Error)
+	life    context.Context // its end ends the open calls
 
 	mu sync.Mutex
 	// order has the entries; the one that was not refreshed for the longest
 	// time is first. targets finds them.
 	order   *list.List
-	targets map[string]map[string]*list.Element
+	targets map[answers.Target]map[string]*list.Element
 	bytes   int
 	open    map[place]*openCall
 	// counter numbers calls, stream messages and deletions in one order.
@@ -158,10 +160,10 @@ type resultCache struct {
 	ownWaits map[place]wait
 }
 
-func newResultCache(source asker, refresh time.Duration, limits domain.CacheOptions, onFailure func(*domain.Error)) *resultCache {
+func newResultCache(life context.Context, source asker, refresh time.Duration, limits domain.CacheOptions) *resultCache {
 	return &resultCache{
-		source: source, refresh: refresh, limits: limits, onFailure: onFailure,
-		order: list.New(), targets: map[string]map[string]*list.Element{}, open: map[place]*openCall{},
+		source: source, refresh: refresh, limits: limits, life: life,
+		order: list.New(), targets: map[answers.Target]map[string]*list.Element{}, open: map[place]*openCall{},
 		changed: map[string]int{}, outages: map[string]*wait{}, ownWaits: map[place]wait{},
 	}
 }
@@ -177,45 +179,82 @@ func (c *resultCache) ResolveAll(ctx context.Context, evalCtx domain.EvaluationC
 }
 
 func (c *resultCache) read(ctx context.Context, evalCtx domain.EvaluationContext, key string) results {
-	target, err := json.Marshal([]any{evalCtx.TargetingKey, evalCtx.Attributes})
+	target, err := answers.TargetOf(evalCtx)
 	if err != nil {
-		return results{miss: outcome{failure: failure{err: domain.NewError(domain.KindInternal, "", err)}}}
+		return results{miss: outcome{failure: failure{err: err}}}
 	}
-	p := place{string(target), key}
+	p := place{target, key}
 
 	c.mu.Lock()
 	changed := max(c.changedAll, c.changed[key])
 	if key == allKeys {
 		changed = c.changedAny
 	}
-	if e := c.entry(p); e != nil {
-		if e.call > changed && time.Since(e.at) < c.refresh {
-			if known, ok := c.fresh(e); ok {
-				c.mu.Unlock()
-				return known
-			}
+	if e := c.entry(p); e != nil && e.call > changed && time.Since(e.at) < c.refresh {
+		if known, ok := c.fresh(e); ok {
+			c.mu.Unlock()
+			return known
 		}
+	}
+	if c.refresh > 0 && ctx.Err() != nil {
+		defer c.mu.Unlock()
+		return c.gone(ctx, p) // nobody waits for a call
+	}
+	if c.entry(p) != nil {
 		if f, ok := c.waiting(p); ok {
 			defer c.mu.Unlock()
 			return c.lastKnown(p, f)
 		}
 	}
-	// RC-16: with a refresh interval, the same question at the same time is one
-	// call. A read that can be cancelled has its own.
-	share := c.refresh > 0 && ctx.Done() == nil
-	if open := c.open[p]; share && open != nil && open.number > changed {
+	if c.refresh == 0 {
+		call := c.newCall()
 		c.mu.Unlock()
-		<-open.done
-		return open.results
+		c.run(ctx, p, call)
+		return call.results
 	}
-	c.counter++
-	call := &openCall{number: c.counter, done: make(chan struct{})}
-	call.results.miss.err = domain.NewError(domain.KindInternal, "", nil) // what the others get after a panic
-	if share {
+	// RC-16: the same question at the same time is one call. It runs on its
+	// own, so a caller that goes away ends only its own wait.
+	call := c.open[p]
+	if call == nil || call.number < changed {
+		call = c.newCall()
 		c.open[p] = call
+		go c.runAlone(context.WithoutCancel(ctx), p, call)
 	}
 	c.mu.Unlock()
+	select {
+	case <-call.done:
+		return call.results
+	case <-ctx.Done():
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		return c.gone(ctx, p)
+	}
+}
 
+// gone is what a caller gets whose context ended.
+func (c *resultCache) gone(ctx context.Context, p place) results {
+	return c.lastKnown(p, failure{err: domain.NewError(domain.KindTimeout, "", ctx.Err())})
+}
+
+func (c *resultCache) newCall() *openCall {
+	c.counter++
+	call := &openCall{number: c.counter, done: make(chan struct{})}
+	call.results.miss.err = domain.NewError(domain.KindInternal, "", nil) // what the callers get after a panic
+	return call
+}
+
+// runAlone is run in a goroutine of its own. Shutdown ends it, and a panic (of
+// a log handler that hears of the failure) must not end the process.
+func (c *resultCache) runAlone(ctx context.Context, p place, call *openCall) {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	defer context.AfterFunc(c.life, cancel)()
+	defer func() { _ = recover() }()
+	c.run(ctx, p, call)
+}
+
+// run makes the call and sets its results.
+func (c *resultCache) run(ctx context.Context, p place, call *openCall) {
 	defer func() {
 		c.mu.Lock()
 		if c.open[p] == call {
@@ -225,31 +264,46 @@ func (c *resultCache) read(ctx context.Context, evalCtx domain.EvaluationContext
 		close(call.done)
 	}()
 	var keys []string
-	if key != allKeys {
-		keys = []string{key}
+	if p.key != allKeys {
+		keys = []string{p.key}
 	}
-	answers, quotaLimited, failed := c.source.Ask(ctx, evalCtx, keys...)
-	if failed != nil && c.onFailure != nil {
-		c.onFailure(failed)
-	}
-	said := make(map[string]result, len(answers))
-	for key, answer := range answers {
+	named, quotaLimited, failed := c.source.Ask(ctx, p.target, keys...)
+	said := make(map[string]result, len(named))
+	for key, answer := range named {
 		if answer.Found || !quotaLimited { // else it was perhaps not evaluated (RC-11)
 			said[key] = toResult(answer)
 		}
 	}
+	c.answered(p, call, said, quotaLimited, failed)
+	// A caller who went away is no failure of fw-server.
+	if failed != nil && ctx.Err() == nil {
+		reportFailure(ctx, failed)
+	}
+}
 
+// failureKey has the function of package fw that hears of failed calls: a read
+// that gets a last known result has no error to look at. The start profile
+// imports only the public facade, so both sides write the same type, which has
+// no name.
+var failureKey = struct{ FireweaveFailedCall bool }{}
+
+func reportFailure(ctx context.Context, failed *domain.Error) {
+	if report, ok := ctx.Value(failureKey).(func(*domain.Error)); ok {
+		report(failed)
+	}
+}
+
+func (c *resultCache) answered(p place, call *openCall, said map[string]result, quotaLimited bool, failed *domain.Error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	switch {
 	case failed != nil:
-		call.results = c.failed(p, failure{err: failed}, ctx.Err() != nil)
-	case key == allKeys:
+		call.results = c.failed(p, failure{err: failed})
+	case p.key == allKeys:
 		call.results = c.answeredAll(p, call.number, said, quotaLimited)
 	default:
-		call.results = c.answered(p, call.number, said, quotaLimited)
+		call.results = c.answeredOne(p, call.number, said, quotaLimited)
 	}
-	return call.results
 }
 
 // noResult is what an answer without a word about the control point gives when
@@ -259,10 +313,10 @@ func noResult(quotaLimited bool) failure {
 	return failure{err: err, quotaLimited: quotaLimited}
 }
 
-func (c *resultCache) answered(p place, call int, said map[string]result, quotaLimited bool) results {
+func (c *resultCache) answeredOne(p place, call int, said map[string]result, quotaLimited bool) results {
 	r, ok := said[p.key]
 	if !ok {
-		return c.failed(p, noResult(quotaLimited), false)
+		return c.failed(p, noResult(quotaLimited))
 	}
 	c.succeeded(p)
 	c.keep(p, r, call)
@@ -272,7 +326,7 @@ func (c *resultCache) answered(p place, call int, said map[string]result, quotaL
 func (c *resultCache) answeredAll(p place, call int, said map[string]result, quotaLimited bool) results {
 	out := results{of: make(map[string]outcome, len(said)), miss: notFound}
 	if quotaLimited {
-		out = c.failed(p, noResult(true), false)
+		out = c.failed(p, noResult(true))
 	} else {
 		c.succeeded(p)
 		for key, element := range c.targets[p.target] {
@@ -388,7 +442,7 @@ func (c *resultCache) wait(f failure) wait {
 }
 
 func (c *resultCache) isActive(w wait) bool {
-	return w.since > c.changedAny && time.Since(w.at) < domain.ShortestRefresh
+	return w.since > c.changedAny && time.Since(w.at) < shortestRefresh
 }
 
 // succeeded ends the waits here. Other targets that failed go on waiting alone.
@@ -397,7 +451,7 @@ func (c *resultCache) succeeded(p place) {
 	c.good(p.target, p.key)
 }
 
-func (c *resultCache) good(target, key string) {
+func (c *resultCache) good(target answers.Target, key string) {
 	delete(c.outages, key)
 	delete(c.ownWaits, place{target, key})
 }
@@ -408,7 +462,7 @@ func (c *resultCache) good(target, key string) {
 // There the target waits alone. When it is the second target that fails for
 // the first time with no success in between, it is an outage and all targets
 // wait. A target that keeps failing does not count again.
-func (c *resultCache) failed(p place, f failure, cancelled bool) results {
+func (c *resultCache) failed(p place, f failure) results {
 	asIs := results{miss: outcome{failure: f}}
 	noCall, noAnswer := false, false
 	switch f.err.Kind {
@@ -439,7 +493,7 @@ func (c *resultCache) failed(p place, f failure, cancelled bool) results {
 	if noCall || f.err.Status == 400 {
 		return asIs
 	}
-	if known && !cancelled {
+	if known {
 		c.startWait(place{p.target, here}, own)
 	}
 	return c.lastKnown(p, f)

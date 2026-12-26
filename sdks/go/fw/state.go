@@ -337,11 +337,7 @@ func (s *singleton) startLocked(opts Options, implicit bool) ([]logLine, *firewe
 		s.logger = opts.Log
 	}
 
-	// A read can only run after this start published client under mu.
-	var client *fireweave.Client
-	core := initOptions(r, opts)
-	core.OnFailedCall = func(err *fireweave.Error) { observeRemote(client, err) }
-	client, initErr := fireweave.Init(core)
+	client, initErr := fireweave.Init(initOptions(r, opts))
 	if initErr != nil {
 		fwErr := asFireweaveError(initErr)
 		s.state, s.err, s.implicitTried = StateFailed, fwErr, true
@@ -452,7 +448,7 @@ func (forwarder) Resolve(ctx context.Context, req fireweave.ResolveRequest) fire
 	if err != nil {
 		return fireweave.ErrorDecision(req.ControlPointKey, req.DefaultValue, err, nil)
 	}
-	return client.Runtime().Evaluate(ctx, req)
+	return client.Runtime().Evaluate(withFailures(ctx, client), req)
 }
 
 func (forwarder) ResolveAll(ctx context.Context, evalCtx fireweave.EvaluationContext) func(fireweave.ResolveRequest) fireweave.Decision {
@@ -462,7 +458,7 @@ func (forwarder) ResolveAll(ctx context.Context, evalCtx fireweave.EvaluationCon
 			return fireweave.ErrorDecision(req.ControlPointKey, req.DefaultValue, err, nil)
 		}
 	}
-	read := client.Runtime().ForTarget(ctx, evalCtx)
+	read := client.Runtime().ForTarget(withFailures(ctx, client), evalCtx)
 	return func(req fireweave.ResolveRequest) fireweave.Decision {
 		_, _ = acquire(req.ControlPointKey, true) // the local mode warning about a missing key
 		return read(req)
@@ -508,6 +504,13 @@ func remoteFailureLine(kind fireweave.ErrorKind, r *resolved) string {
 		return unreachable("it answered with an error status")
 	}
 	return ""
+}
+
+// withFailures lets the core tell of each failed evaluate call, also when the
+// read gets a last known result. The key is a type without a name: see
+// failureKey in application/resultcache.go.
+func withFailures(ctx context.Context, client *fireweave.Client) context.Context {
+	return context.WithValue(ctx, struct{ FireweaveFailedCall bool }{}, func(err *fireweave.Error) { observeRemote(client, err) })
 }
 
 // observeRemote records a failed call of a read or Identify through the

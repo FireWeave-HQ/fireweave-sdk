@@ -60,7 +60,8 @@ type BackendAdapter interface {
 // control points of one target at once, for ControlPoints.ForTarget. The
 // returned function answers a read from that one result (the Context of its
 // request does not count). It makes no call and is safe for concurrent use. A
-// failure is in its decisions, as with Resolve.
+// failure is in its decisions, as with Resolve. An adapter that wraps another
+// one implements it itself, or ForTarget gives UnsupportedCapability.
 type BulkResolver interface {
 	ResolveAll(ctx context.Context, evalCtx EvaluationContext) func(req ResolveRequest) Decision
 }

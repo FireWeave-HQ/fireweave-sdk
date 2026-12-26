@@ -1,4 +1,4 @@
-package remote_test
+package fwserver_test
 
 import (
 	"context"
@@ -10,24 +10,23 @@ import (
 	"time"
 
 	"github.com/FireWeave-HQ/fireweave-sdk/sdks/go/v3/domain"
-	"github.com/FireWeave-HQ/fireweave-sdk/sdks/go/v3/infrastructure/adapters/remote"
+	"github.com/FireWeave-HQ/fireweave-sdk/sdks/go/v3/internal/answers"
+	"github.com/FireWeave-HQ/fireweave-sdk/sdks/go/v3/internal/fwserver"
 )
 
 type roundTrip func(*http.Request) (*http.Response, error)
 
 func (f roundTrip) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
 
-func newAdapter(t *testing.T, cfg remote.Config) *remote.Adapter {
-	t.Helper()
-	cfg.APIKey = "project-api-key_test"
-	if cfg.APIURL == "" {
-		cfg.APIURL = "http://127.0.0.1:3901/"
+const user = answers.Target(`{"targetingKey":"u-1"}`)
+
+func newClient(c fwserver.Client) *fwserver.Client {
+	c.APIKey = "project-api-key_test"
+	if c.BaseURL == "" {
+		c.BaseURL = "http://127.0.0.1:3901"
 	}
-	a := remote.New(cfg)
-	if err := a.Initialize(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	return a
+	c.Usable = func() *domain.Error { return nil }
+	return &c
 }
 
 // RC-13 and RC-15 need to know what came back.
@@ -66,30 +65,11 @@ func TestTheStatusOfAFailedCall(t *testing.T) {
 			req.Header.Set("X-Mode", tc.mode)
 			return http.DefaultTransport.RoundTrip(req)
 		})}
-		a := newAdapter(t, remote.Config{APIURL: srv.URL, HTTPClient: client, RequestTimeout: 100 * time.Millisecond})
-		_, _, err := a.Ask(context.Background(), domain.NewEvaluationContext("u-1", nil), "a")
+		a := newClient(fwserver.Client{BaseURL: srv.URL, HTTP: client, Timeout: 100 * time.Millisecond})
+		_, _, err := a.Ask(context.Background(), user, "a")
 		if err == nil || err.Kind != tc.kind || err.Status != tc.status {
 			t.Errorf("%s: %+v, want %s with the status %d", tc.mode, err, tc.kind, tc.status)
 		}
-	}
-}
-
-func TestTheRequestForAllControlPointsHasNoKeysAndTheGroupProperties(t *testing.T) {
-	var body string
-	a := newAdapter(t, remote.Config{HTTPClient: &http.Client{Transport: roundTrip(func(req *http.Request) (*http.Response, error) {
-		raw, _ := io.ReadAll(req.Body)
-		body = string(raw)
-		return &http.Response{StatusCode: 200, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(`{"decisions":[{"controlPointKey":"a","found":true,"value":1}]}`))}, nil
-	})}})
-	evalCtx := domain.NewEvaluationContext("u-1", nil).
-		WithGroups(map[string]any{"org": "o-1"}).
-		WithGroupProperties(map[string]any{"org": map[string]any{"plan": "pro"}})
-	answers, _, err := a.Ask(context.Background(), evalCtx)
-	if err != nil || !answers["a"].Found {
-		t.Fatalf("%v %v", answers, err)
-	}
-	if want := `{"targetingKey":"u-1","groups":{"org":"o-1"},"groupProperties":{"org":{"plan":"pro"}}}`; body != want {
-		t.Fatalf("body %s, want %s", body, want)
 	}
 }
 
@@ -97,15 +77,25 @@ func TestTheRequestForAllControlPointsHasNoKeysAndTheGroupProperties(t *testing.
 // without a list.
 func TestAnswersWithoutAResult(t *testing.T) {
 	status, body := 302, `{"decisions":[{"controlPointKey":"a","found":true,"value":true}]}`
-	a := newAdapter(t, remote.Config{HTTPClient: &http.Client{Transport: roundTrip(func(*http.Request) (*http.Response, error) {
+	a := newClient(fwserver.Client{HTTP: &http.Client{Transport: roundTrip(func(*http.Request) (*http.Response, error) {
 		return &http.Response{StatusCode: status, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(body))}, nil
 	})}})
-	user := domain.NewEvaluationContext("u-1", nil)
 	if answers, _, err := a.Ask(context.Background(), user, "a"); err != nil || len(answers) != 0 {
 		t.Errorf("302: %v %v, want no answer about a", answers, err)
 	}
 	status, body = 200, `{}`
 	if _, _, err := a.Ask(context.Background(), user); err == nil || err.Kind != domain.KindMalformedResponse || err.Status != 200 {
 		t.Errorf("no list: %+v, want MalformedResponse with the status 200", err)
+	}
+}
+
+func TestAClosedAdapterMakesNoCall(t *testing.T) {
+	c := newClient(fwserver.Client{HTTP: &http.Client{Transport: roundTrip(func(*http.Request) (*http.Response, error) {
+		t.Error("a call after Close")
+		return nil, io.EOF
+	})}})
+	c.Usable = func() *domain.Error { return domain.ErrAlreadyClosed }
+	if _, _, err := c.Ask(context.Background(), user, "a"); err != domain.ErrAlreadyClosed {
+		t.Errorf("got %v, want AlreadyClosed", err)
 	}
 }

@@ -1,10 +1,11 @@
-package remote
+package fwserver
 
 import (
 	"bufio"
 	"context"
 	"encoding/json"
 	"io"
+	"mime"
 	"net/http"
 	"strconv"
 	"strings"
@@ -39,19 +40,19 @@ type StreamOptions struct {
 }
 
 // FollowChanges opens the stream and keeps it open until ctx ends or fw-server
-// refuses it for good. Call it after Initialize, in a goroutine of its own.
-func (a *Adapter) FollowChanges(ctx context.Context, opts StreamOptions) {
-	client := a.cfg.HTTPClient
-	if client == nil {
+// refuses it for good. Call it in a goroutine of its own.
+func (c *Client) FollowChanges(ctx context.Context, opts StreamOptions) {
+	client := c.HTTP
+	if c.OwnHTTP {
 		// Its own connection, without a time limit, beside the pool of the
 		// evaluate calls (ST-9).
-		transport := newTransport()
+		transport := NewTransport()
 		defer transport.CloseIdleConnections()
 		client = &http.Client{Transport: transport}
 	}
 	logged := false
 	for {
-		next, again, why := a.followOnce(ctx, client, opts)
+		next, again, why := c.followOnce(ctx, client, opts)
 		if ctx.Err() != nil {
 			return
 		}
@@ -74,7 +75,7 @@ func (a *Adapter) FollowChanges(ctx context.Context, opts StreamOptions) {
 
 // followOnce runs one stream to its end. It gives the time until the next one,
 // and why the stream was no use ("" for one that was).
-func (a *Adapter) followOnce(ctx context.Context, client *http.Client, opts StreamOptions) (next time.Duration, again bool, why string) {
+func (c *Client) followOnce(ctx context.Context, client *http.Client, opts StreamOptions) (next time.Duration, again bool, why string) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	silence := time.AfterFunc(silenceLimit, cancel)
@@ -93,13 +94,13 @@ func (a *Adapter) followOnce(ctx context.Context, client *http.Client, opts Stre
 	status, code := 0, ""
 	why = "no answer"
 	safely(func() {
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, a.baseURL+streamPath, strings.NewReader("{}"))
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.BaseURL+streamPath, strings.NewReader("{}"))
 		if err != nil {
 			return
 		}
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("Accept", "text/event-stream")
-		req.Header.Set("Authorization", "Bearer "+a.apiKey)
+		req.Header.Set("Authorization", "Bearer "+c.APIKey)
 		resp, err := client.Do(req)
 		if err != nil {
 			return
@@ -115,7 +116,7 @@ func (a *Adapter) followOnce(ctx context.Context, client *http.Client, opts Stre
 			code = body.Error
 			return
 		}
-		if !strings.HasPrefix(resp.Header.Get("Content-Type"), "text/event-stream") {
+		if mediaType, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type")); mediaType != "text/event-stream" {
 			why = "the answer is not a stream"
 			return
 		}

@@ -192,7 +192,9 @@ func (cp *ControlPoints) GetObjectDetails(controlPointKey string, defaultValue a
 //	if cp.GetBooleanValue("new-checkout", false) { … }
 //
 // It never fails: after a failed call the reads give the last known results, or
-// the defaults. ctx bounds the call; ctx and evalCtx may be nil.
+// the defaults. When ctx ends first, they give the same; pass the context of the
+// request. With a RefreshInterval the call goes on for the callers that wait for
+// the same target. ctx and evalCtx may be nil.
 func (cp *ControlPoints) ForTarget(ctx context.Context, evalCtx *domain.EvaluationContext) *TargetControlPoints {
 	if ctx == nil {
 		ctx = context.Background()

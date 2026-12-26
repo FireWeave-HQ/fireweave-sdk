@@ -219,7 +219,7 @@ func (s *fakeServer) client(options Options, random float64) (*Client, error) {
 		defer s.mu.Unlock()
 		s.logLines++
 	}
-	interval, limits, err := domain.ResolveResultOptions(options.RefreshInterval, options.Stream, options.Cache)
+	interval, limits, err := resolveResultOptions(options.RefreshInterval, options.Stream, options.Cache)
 	if err != nil {
 		return nil, err
 	}

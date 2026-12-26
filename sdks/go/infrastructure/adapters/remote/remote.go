@@ -16,11 +16,8 @@
 package remote
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
-	"io"
-	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -28,12 +25,11 @@ import (
 	"time"
 
 	"github.com/FireWeave-HQ/fireweave-sdk/sdks/go/v3/domain"
+	"github.com/FireWeave-HQ/fireweave-sdk/sdks/go/v3/internal/answers"
+	"github.com/FireWeave-HQ/fireweave-sdk/sdks/go/v3/internal/fwserver"
 )
 
-const (
-	evaluatePath       = "/v1/control-points/evaluate"
-	registerTargetPath = "/v1/targets/register"
-)
+const registerTargetPath = "/v1/targets/register"
 
 // DefaultAllowedHosts is the SSRF egress allowlist used when Config.AllowedHosts
 // is not set: the canonical Fireweave production/staging hosts plus loopback
@@ -77,14 +73,12 @@ type Config struct {
 //
 // Close may run while Resolve and RegisterTarget are in flight (the runtime
 // checks its own state, then calls the adapter outside its lock), so every
-// read and write of closed and ready holds mu. client, baseURL and apiKey are
-// written once by Initialize under mu and only read after a reader has seen
-// ready under mu, which orders those reads after the writes.
+// read and write of closed and ready holds mu. server is written once by
+// Initialize under mu and only read after a reader has seen ready under mu,
+// which orders those reads after the write.
 type Adapter struct {
-	cfg     Config
-	client  *http.Client
-	baseURL string
-	apiKey  string
+	cfg    Config
+	server *fwserver.Client
 
 	// transport is the adapter's own connection pool, nil when the caller
 	// supplied Config.HTTPClient. Close releases its idle connections.
@@ -93,37 +87,6 @@ type Adapter struct {
 	mu     sync.Mutex
 	closed bool
 	ready  bool
-}
-
-type evaluateRequest struct {
-	TargetingKey     string            `json:"targetingKey"`
-	Attributes       map[string]any    `json:"attributes,omitempty"`
-	Groups           map[string]string `json:"groups,omitempty"`
-	GroupProperties  map[string]any    `json:"groupProperties,omitempty"`
-	ControlPointKeys []string          `json:"controlPointKeys,omitempty"`
-}
-
-type decisionItem struct {
-	ControlPointKey      string         `json:"controlPointKey"`
-	Value                any            `json:"value"`
-	Variant              *string        `json:"variant"`
-	Reason               string         `json:"reason"`
-	Found                bool           `json:"found"`
-	Enabled              *bool          `json:"enabled"`
-	ControlPointMetadata map[string]any `json:"controlPointMetadata"`
-	// Payload mirrors python's/node's remote adapter (both already read an
-	// item-level "payload" field): task-10b item 5 parity. Attached as
-	// fireweave.payload metadata only when the caller's EvaluateOptions sets
-	// IncludePayload — the wire value is read unconditionally (like
-	// python's FlagResolution.payload) and gated locally, matching node's
-	// resolution.payload / options.includePayload split.
-	Payload any `json:"payload,omitempty"`
-}
-
-type evaluateResponse struct {
-	Decisions    []decisionItem `json:"decisions"`
-	RequestID    string         `json:"requestId"`
-	QuotaLimited bool           `json:"quotaLimited"`
 }
 
 type registerTargetRequest struct {
@@ -171,43 +134,24 @@ func (a *Adapter) Initialize(ctx context.Context) error {
 		// rather than sharing http.DefaultTransport's pool with the rest
 		// of the process, so Close can release its connections.
 		//
-		// No client-level Timeout here: postJSON derives its own
+		// No client-level Timeout here: fwserver derives its own
 		// per-request context.WithTimeout from cfg.RequestTimeout (task-10b
 		// item 3) and that is the sole, authoritative deadline. A
 		// second, independent http.Client.Timeout racing the same duration
 		// against a context deadline it cannot see would make timeout
-		// classification (ctx.Err() in postJSON) nondeterministic depending
+		// classification (ctx.Err() in Client.Post) nondeterministic depending
 		// on which fires first.
 		if a.transport == nil {
-			a.transport = newTransport()
+			a.transport = fwserver.NewTransport()
 		}
 		client = &http.Client{Transport: a.transport}
 	}
-	a.client = client
-	a.baseURL = apiURL
-	a.apiKey = apiKey
+	a.server = &fwserver.Client{
+		HTTP: client, OwnHTTP: a.cfg.HTTPClient == nil, BaseURL: apiURL, APIKey: apiKey,
+		Timeout: a.cfg.RequestTimeout, Usable: a.status,
+	}
 	a.ready = true
 	return nil
-}
-
-// newTransport clones the standard library's default transport settings
-// (proxy, dial and TLS timeouts, keep-alive limits) into a pool of the
-// adapter's own.
-func newTransport() *http.Transport {
-	if t, ok := http.DefaultTransport.(*http.Transport); ok {
-		return t.Clone()
-	}
-	// http.DefaultTransport was replaced with a different RoundTripper:
-	// build the same defaults directly.
-	return &http.Transport{
-		Proxy:                 http.ProxyFromEnvironment,
-		DialContext:           (&net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
-		ForceAttemptHTTP2:     true,
-		MaxIdleConns:          100,
-		IdleConnTimeout:       90 * time.Second,
-		TLSHandshakeTimeout:   10 * time.Second,
-		ExpectContinueTimeout: 1 * time.Second,
-	}
 }
 
 // status reads closed and ready together, under mu.
@@ -223,82 +167,36 @@ func (a *Adapter) status() *domain.Error {
 	return nil
 }
 
+func init() {
+	fwserver.Of = func(adapter domain.BackendAdapter) *fwserver.Client {
+		if a, ok := adapter.(*Adapter); ok && a.status() == nil {
+			return a.server
+		}
+		return nil
+	}
+}
+
 // Resolve implements domain.BackendAdapter.
 func (a *Adapter) Resolve(ctx context.Context, req domain.ResolveRequest) domain.Decision {
-	answers, quotaLimited, err := a.Ask(ctx, req.Context, req.ControlPointKey)
+	answer, err := a.resolve(ctx, req)
 	if err != nil {
 		return domain.ErrorDecision(req.ControlPointKey, req.DefaultValue, err, nil)
 	}
-	answer := answers[req.ControlPointKey]
-	answer.QuotaLimited = quotaLimited
 	return answer.Decision(req)
 }
 
-// Ask makes one evaluate call for the given control points of a target, or for
-// all of them without keys. A control point that is not in answers is one that
-// fw-server said nothing about.
-func (a *Adapter) Ask(ctx context.Context, evalCtx domain.EvaluationContext, keys ...string) (answers map[string]domain.Answer, quotaLimited bool, err *domain.Error) {
+func (a *Adapter) resolve(ctx context.Context, req domain.ResolveRequest) (answers.Answer, *domain.Error) {
 	if err := a.status(); err != nil {
-		return nil, false, err
+		return answers.Answer{}, err
 	}
-	if _, err := domain.ValidateTargetingKey(evalCtx.TargetingKey, true); err != nil {
-		return nil, false, err
-	}
-
-	attrs := map[string]any{}
-	for k, v := range evalCtx.Attributes {
-		if k == "groups" || k == "groupProperties" || k == domain.AttrGroups || k == domain.AttrGroupProperties ||
-			strings.HasPrefix(k, "$") || strings.HasPrefix(k, "fireweave.") {
-			continue
-		}
-		attrs[k] = v
-	}
-	groups := map[string]string{}
-	for k, v := range evalCtx.Groups() {
-		if s, ok := v.(string); ok {
-			groups[k] = s
-		}
-	}
-	body := evaluateRequest{
-		TargetingKey:     evalCtx.TargetingKey,
-		Attributes:       attrs,
-		Groups:           groups,
-		GroupProperties:  evalCtx.GroupProperties(),
-		ControlPointKeys: keys,
-	}
-
-	var resp evaluateResponse
-	status, err := a.postJSON(ctx, evaluatePath, body, &resp)
+	target, err := answers.TargetOf(req.Context)
 	if err != nil {
-		return nil, false, err
+		return answers.Answer{}, err
 	}
-	if status >= 300 {
-		resp.Decisions = nil // a redirect without a target is no result (RC-11)
-	}
-	if resp.Decisions == nil && len(keys) == 0 {
-		err := domain.NewError(domain.KindMalformedResponse, "", nil)
-		err.Status = status
-		return nil, false, err
-	}
-	answers = make(map[string]domain.Answer, len(resp.Decisions))
-	for _, item := range resp.Decisions {
-		if _, twice := answers[item.ControlPointKey]; twice {
-			continue
-		}
-		answer := domain.Answer{QuotaLimited: resp.QuotaLimited}
-		if item.Found {
-			answer.Found = true
-			answer.Value = item.Value
-			answer.Reason = domain.Reason(item.Reason)
-			answer.Metadata = item.ControlPointMetadata
-			answer.Payload = item.Payload
-			if item.Variant != nil {
-				answer.Variant = *item.Variant
-			}
-		}
-		answers[item.ControlPointKey] = answer
-	}
-	return answers, resp.QuotaLimited, nil
+	said, quotaLimited, err := a.server.Ask(ctx, target, req.ControlPointKey)
+	answer := said[req.ControlPointKey]
+	answer.QuotaLimited = quotaLimited
+	return answer, err
 }
 
 // RegisterTarget implements domain.TargetRegistrar: POST
@@ -325,9 +223,14 @@ func (a *Adapter) RegisterTarget(ctx context.Context, targetingKey string, opts 
 		body.Properties = opts.Properties
 	}
 
+	raw, err := json.Marshal(body)
+	if err != nil {
+		return domain.RegisterTargetResult{Error: domain.NewError(domain.KindInternal, "", err)}
+	}
+
 	var lastErr *domain.Error
 	for attempt := 0; attempt < 2; attempt++ {
-		if _, err := a.postJSON(ctx, registerTargetPath, body, nil); err != nil {
+		if _, err := a.server.Post(ctx, registerTargetPath, raw, nil); err != nil {
 			lastErr = err
 			if !domain.Retryable(err.Kind) {
 				break
@@ -358,80 +261,6 @@ func (a *Adapter) Close(ctx context.Context) error {
 		transport.CloseIdleConnections()
 	}
 	return nil
-}
-
-// postJSON returns the status of an answer. Each error that comes from an
-// answer has its status too (domain.Error.Status).
-func (a *Adapter) postJSON(ctx context.Context, path string, body any, out any) (int, *domain.Error) {
-	raw, err := json.Marshal(body)
-	if err != nil {
-		return 0, domain.NewError(domain.KindInternal, "", err)
-	}
-
-	// Derive a per-request deadline from the configured RequestTimeout
-	// INSIDE the adapter (task-10b item 3: ControlPoints.Evaluate hardcodes
-	// context.Background() with no public-API ctx to carry a deadline — the
-	// no-public-ctx ruling from Task 9 stands, so classification cannot
-	// depend on the caller supplying one). Relying on http.Client.Timeout
-	// alone does not work here: that mechanism cancels the request via its
-	// OWN internally-derived context, invisible to the ctx handle this
-	// function holds, so checking ctx.Err() after client.Do always saw a
-	// live (non-Background-derived) context and misclassified every
-	// timeout as Network. Holding our own cancel func means ctx.Err() is
-	// authoritative for classification below regardless of what client.Do
-	// does internally.
-	timeout := a.cfg.RequestTimeout
-	if timeout <= 0 {
-		timeout = 3 * time.Second
-	}
-	reqCtx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-
-	req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, a.baseURL+path, bytes.NewReader(raw))
-	if err != nil {
-		return 0, domain.NewError(domain.KindNetwork, "", err)
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", "Bearer "+a.apiKey)
-	resp, err := a.client.Do(req)
-	failed := func(kind domain.ErrorKind, cause error) *domain.Error {
-		e := domain.NewError(kind, "", cause)
-		if resp != nil {
-			e.Status = resp.StatusCode
-		}
-		return e
-	}
-	if err != nil {
-		if reqCtx.Err() != nil {
-			return 0, failed(domain.KindTimeout, err)
-		}
-		return 0, failed(domain.KindNetwork, err)
-	}
-	defer resp.Body.Close()
-	data, _ := io.ReadAll(resp.Body)
-	switch {
-	case resp.StatusCode == 401:
-		return 0, failed(domain.KindAuthentication, nil)
-	case resp.StatusCode == 403:
-		return 0, failed(domain.KindAuthorization, nil)
-	case resp.StatusCode == 429:
-		return 0, failed(domain.KindRateLimited, nil)
-	case resp.StatusCode >= 400:
-		return 0, failed(domain.KindBackendUnavailable, nil)
-	}
-	if out != nil {
-		// UseNumber preserves integral wire values exactly (task-10b item
-		// 2's remote-adapter parity check — see domain's numberValue): the
-		// default json.Unmarshal decodes every JSON number into float64,
-		// which would silently round a NUMBER-typed value beyond 2^53-1
-		// the same way inmemory's convertValue used to.
-		dec := json.NewDecoder(bytes.NewReader(data))
-		dec.UseNumber()
-		if err := dec.Decode(out); err != nil {
-			return 0, failed(domain.KindMalformedResponse, err)
-		}
-	}
-	return resp.StatusCode, nil
 }
 
 func isLoopback(host string) bool {

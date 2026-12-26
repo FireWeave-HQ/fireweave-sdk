@@ -55,7 +55,7 @@ type Runtime struct {
 	requireTargetingKey bool
 	globalCtx           domain.EvaluationContext
 	results             *resultCache // where reads get their results; nil: the adapter
-	stopStream          func()       // ends the change stream; nil without one
+	endCalls            func()       // ends the change stream and the open calls; nil without results
 
 	mu       sync.RWMutex // guards state + fatalErr
 	initMu   sync.Mutex   // serializes Initialize
@@ -187,10 +187,8 @@ func (r *Runtime) bulkResolver() (domain.BulkResolver, bool) {
 	if r.results != nil {
 		return r.results, true
 	}
-	if remote, ok := r.adapter.(asker); ok {
-		// A runtime that was built by hand has no cache: this one has only this answer.
-		interval, limits, _ := domain.ResolveResultOptions(nil, false, domain.CacheOptions{})
-		return newResultCache(remote, interval, limits, nil), true
+	if own := ownCache(r.adapter); own != nil {
+		return own, true
 	}
 	bulk, ok := r.adapter.(domain.BulkResolver)
 	return bulk, ok
@@ -281,8 +279,8 @@ func (r *Runtime) Shutdown(ctx context.Context) error {
 	r.state = StateShutdown
 	r.mu.Unlock()
 
-	if r.stopStream != nil {
-		r.stopStream()
+	if r.endCalls != nil {
+		r.endCalls()
 	}
 	if err := r.adapter.Close(ctx); err != nil {
 		return asFireweaveError(err, domain.KindInternal)

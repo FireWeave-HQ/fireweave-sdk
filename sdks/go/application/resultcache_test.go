@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/FireWeave-HQ/fireweave-sdk/sdks/go/v3/domain"
+	"github.com/FireWeave-HQ/fireweave-sdk/sdks/go/v3/internal/answers"
 )
 
 // byHand is an asker whose calls the test answers by hand.
@@ -31,23 +32,23 @@ type handCall struct {
 }
 
 type handAnswer struct {
-	answers map[string]domain.Answer
-	err     *domain.Error
+	said map[string]answers.Answer
+	err  *domain.Error
 }
 
-func (b byHand) Ask(ctx context.Context, _ domain.EvaluationContext, keys ...string) (map[string]domain.Answer, bool, *domain.Error) {
+func (b byHand) Ask(ctx context.Context, _ answers.Target, keys ...string) (map[string]answers.Answer, bool, *domain.Error) {
 	call := &handCall{keys, make(chan handAnswer)}
 	b.calls <- call
 	select {
 	case a := <-call.answer:
-		return a.answers, false, a.err
+		return a.said, false, a.err
 	case <-ctx.Done():
 		return nil, false, domain.NewError(domain.KindTimeout, "", ctx.Err())
 	}
 }
 
 func (c *handCall) value(v any) {
-	c.answer <- handAnswer{answers: map[string]domain.Answer{c.keys[0]: {Found: true, Value: v, Reason: domain.ReasonTargetingMatch}}}
+	c.answer <- handAnswer{said: map[string]answers.Answer{c.keys[0]: {Found: true, Value: v, Reason: domain.ReasonTargetingMatch}}}
 }
 
 func (c *handCall) fail(kind domain.ErrorKind) {
@@ -56,11 +57,11 @@ func (c *handCall) fail(kind domain.ErrorKind) {
 
 func testCache(t *testing.T, source asker, refresh time.Duration, cache CacheOptions) *resultCache {
 	t.Helper()
-	interval, limits, err := domain.ResolveResultOptions(&refresh, false, cache)
+	interval, limits, err := resolveResultOptions(&refresh, false, cache)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return newResultCache(source, interval, limits, nil)
+	return newResultCache(t.Context(), source, interval, limits)
 }
 
 // readLater reads in its own goroutine.
@@ -103,7 +104,7 @@ func TestACallerThatChangesItsValueDoesNotChangeTheCache(t *testing.T) {
 
 		all := make(chan func(ResolveRequest) domain.Decision, 1)
 		go func() { all <- c.ResolveAll(background, domain.NewEvaluationContext("u-1", nil)) }()
-		(<-calls).answer <- handAnswer{answers: map[string]domain.Answer{"a": {Found: true, Value: map[string]any{"theme": "light"}}}}
+		(<-calls).answer <- handAnswer{said: map[string]answers.Answer{"a": {Found: true, Value: map[string]any{"theme": "light"}}}}
 		target, req := <-all, ResolveRequest{ControlPointKey: "a", Type: domain.FlagTypeObject}
 		target(req).Value.(map[string]any)["theme"] = "changed"
 		wantRead(t, target(req), map[string]any{"theme": "light"}, match)
@@ -172,24 +173,126 @@ func TestAnAnswerFromBeforeAMessageOrA401IsNoNewResult(t *testing.T) {
 	})
 }
 
-func TestACancelEndsOnlyItsOwnRead(t *testing.T) {
+// RC-16: the call runs on its own. A caller that goes away ends only its wait.
+func TestACallerThatGoesAwayEndsOnlyItsOwnWait(t *testing.T) {
 	inBubble(t, 30*time.Second, CacheOptions{}, func(t *testing.T, c *resultCache, calls chan *handCall) {
 		ctx, cancel := context.WithCancel(background)
-		cancelled := readLater(ctx, c, "u-1", "a", text)
-		<-calls
-		shared := []<-chan domain.Decision{readLater(background, c, "u-1", "a", text), readLater(background, c, "u-1", "a", text)}
-		sharedCall := <-calls
+		gone := readLater(ctx, c, "u-1", "a", text)
+		call := <-calls
+		stays := readLater(background, c, "u-1", "a", text)
 		synctest.Wait()
 		cancel()
-		if d := <-cancelled; d.Error == nil || d.Error.Kind != domain.KindTimeout {
-			t.Fatalf("cancelled read: %+v", d)
+		if d := <-gone; d.Error == nil || d.Error.Kind != domain.KindTimeout {
+			t.Fatalf("without a last known result: %+v, want Timeout", d)
 		}
-		sharedCall.value("x")
-		for _, read := range shared {
-			wantRead(t, <-read, "x", match)
+		if len(calls) != 0 || len(c.ownWaits) != 0 {
+			t.Fatal("the second read made a call, or the cancel began a wait")
 		}
-		if len(calls) != 0 || len(c.outages) != 0 || len(c.ownWaits) != 0 {
-			t.Fatalf("a cancel left %d calls, %v, %v", len(calls), c.outages, c.ownWaits)
+		call.value("x")
+		wantRead(t, <-stays, "x", match)
+
+		// Its answer counts, also when nobody waits for it any more.
+		time.Sleep(30 * time.Second)
+		ctx, cancel = context.WithCancel(background)
+		gone = readLater(ctx, c, "u-1", "a", text)
+		call = <-calls
+		cancel()
+		wantRead(t, <-gone, "x", stale)
+		call.value("y")
+		synctest.Wait()
+		wantRead(t, <-readLater(background, c, "u-1", "a", text), "y", match)
+
+		// A caller that is gone before its read makes no call.
+		time.Sleep(30 * time.Second)
+		wantRead(t, <-readLater(ctx, c, "u-1", "a", text), "y", stale)
+		synctest.Wait()
+		if len(calls) != 0 {
+			t.Fatal("a call for a caller that is gone")
+		}
+	})
+}
+
+// The read that asks for all goes away: the others still wait for its call,
+// and the failure of the call counts (the Go form of cache-cancelled-read).
+func TestAnAskerThatGoesAway(t *testing.T) {
+	inBubble(t, 30*time.Second, CacheOptions{}, func(t *testing.T, c *resultCache, calls chan *handCall) {
+		for _, target := range []string{"u-1", "u-2", "u-3", "u-4"} {
+			read := readLater(background, c, target, "a", text)
+			(<-calls).value("old")
+			<-read
+		}
+		time.Sleep(30 * time.Second)
+		for _, target := range []string{"u-1", "u-2"} {
+			read := readLater(background, c, target, "a", text)
+			(<-calls).fail(domain.KindBackendUnavailable)
+			<-read
+		}
+		time.Sleep(30 * time.Second)
+		ctx, cancel := context.WithCancel(background)
+		asks := readLater(ctx, c, "u-3", "a", text)
+		call := <-calls
+		cancel()
+		wantRead(t, <-asks, "old", stale)
+		wantRead(t, <-readLater(background, c, "u-4", "a", text), "old", stale)
+		call.fail(domain.KindBackendUnavailable)
+		time.Sleep(30 * time.Second)
+		u3 := readLater(background, c, "u-3", "a", text)
+		first := <-calls
+		u4 := readLater(background, c, "u-4", "a", text) // u-3 asks only for itself now, so u-4 asks too
+		(<-calls).value("new")
+		first.value("new")
+		wantRead(t, <-u3, "new", match)
+		wantRead(t, <-u4, "new", match)
+	})
+}
+
+// Pages with a deadline that is shorter than the time limit of a call, one
+// after the other, while fw-server hangs: one call, and then the wait.
+func TestADeadlineOfTheCallerDoesNotHideAnOutage(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		server := &fakeServer{answers: map[string]cacheAnswer{"": {Decisions: map[string]any{"a": true}}}}
+		refresh := 30 * time.Second
+		client, err := initRemote(Options{APIKey: "k", APIURL: "http://127.0.0.1:3901"}, refresh,
+			CacheOptions{MaxAge: time.Hour, MaxEntries: 10, MaxBytes: 1000}, seams{httpClient: &http.Client{Transport: server}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		user := domain.NewEvaluationContext("u-1", nil)
+		client.ControlPoints().ForTarget(background, &user)
+		time.Sleep(refresh)
+		server.answers[""] = cacheAnswer{Hang: true}
+		before, start := server.counts()[0], time.Now()
+		for range 10 {
+			ctx, cancel := context.WithTimeout(background, time.Second)
+			if d := client.ControlPoints().ForTarget(ctx, &user).GetBooleanDetails("a", false); d.Reason != stale {
+				t.Errorf("got %+v", d)
+			}
+			cancel()
+		}
+		if calls, took := server.counts()[0]-before, time.Since(start); calls != 1 || took > 4*time.Second {
+			t.Errorf("%d calls in %s, want 1 in 3 seconds", calls, took)
+		}
+	})
+}
+
+// synctest fails when a goroutine stays.
+func TestShutdownEndsTheOpenCalls(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		server := &fakeServer{answers: map[string]cacheAnswer{"": {Hang: true}}}
+		client, err := initRemote(Options{APIKey: "k", APIURL: "http://127.0.0.1:3901"}, 30*time.Second,
+			CacheOptions{MaxAge: time.Hour, MaxEntries: 10, MaxBytes: 1000}, seams{httpClient: &http.Client{Transport: server}, timeout: time.Hour})
+		if err != nil {
+			t.Fatal(err)
+		}
+		start, user := time.Now(), domain.NewEvaluationContext("u-1", nil)
+		read := make(chan domain.Decision, 1)
+		go func() { read <- client.ControlPoints().GetBooleanDetails("a", false, &user) }()
+		synctest.Wait()
+		if err := client.Runtime().Shutdown(background); err != nil {
+			t.Fatal(err)
+		}
+		if d := <-read; d.Error == nil || time.Since(start) > time.Second {
+			t.Fatalf("the read ended after %s with %+v", time.Since(start), d)
 		}
 	})
 }
@@ -405,7 +508,7 @@ func TestAReadThatPanicsDoesNotHoldTheOthers(t *testing.T) {
 
 type panics struct{}
 
-func (panics) Ask(context.Context, domain.EvaluationContext, ...string) (map[string]domain.Answer, bool, *domain.Error) {
+func (panics) Ask(context.Context, answers.Target, ...string) (map[string]answers.Answer, bool, *domain.Error) {
 	time.Sleep(time.Second)
 	panic("a faulty transport")
 }
@@ -413,7 +516,7 @@ func (panics) Ask(context.Context, domain.EvaluationContext, ...string) (map[str
 // chaotic answers at random, at once.
 type chaotic struct{}
 
-func (chaotic) Ask(_ context.Context, _ domain.EvaluationContext, keys ...string) (map[string]domain.Answer, bool, *domain.Error) {
+func (chaotic) Ask(_ context.Context, _ answers.Target, keys ...string) (map[string]answers.Answer, bool, *domain.Error) {
 	switch rand.IntN(12) {
 	case 0:
 		return nil, false, domain.NewError(domain.KindTimeout, "", nil)
@@ -427,11 +530,11 @@ func (chaotic) Ask(_ context.Context, _ domain.EvaluationContext, keys ...string
 	if len(keys) == 0 {
 		keys = []string{"k-0", "k-1", "k-2"}[:rand.IntN(4)]
 	}
-	answers := map[string]domain.Answer{}
+	said := map[string]answers.Answer{}
 	for _, key := range keys {
-		answers[key] = domain.Answer{Found: rand.IntN(5) > 0, Value: strings.Repeat("x", rand.IntN(300))}
+		said[key] = answers.Answer{Found: rand.IntN(5) > 0, Value: strings.Repeat("x", rand.IntN(300))}
 	}
-	return answers, false, nil
+	return said, false, nil
 }
 
 func TestManyGoroutinesLeaveTheCacheInOrder(t *testing.T) {
