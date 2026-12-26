@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "client-refresh-timer",
   "suite": "cache",
-  "description": "Each load starts the timer again.",
+  "description": "Each load of all control points starts the timer again. A load of given keys does not.",
   "rules": [
     "RC-26"
   ],
@@ -59,6 +59,84 @@
           "ms": 1,
           "expect": {
             "calls": 1
+          }
+        }
+      ]
+    },
+    {
+      "name": "a-load-of-one-key-in-between",
+      "options": {
+        "refreshIntervalMs": 60000,
+        "stream": true
+      },
+      "steps": [
+        {
+          "do": "answer",
+          "status": 200,
+          "decisions": {
+            "a": true,
+            "b": true
+          }
+        },
+        {
+          "do": "load",
+          "context": {
+            "targetingKey": "u-1"
+          },
+          "expect": {
+            "calls": 1
+          }
+        },
+        {
+          "do": "advance",
+          "ms": 20000,
+          "expect": {
+            "calls": 0
+          }
+        },
+        {
+          "do": "stream-message",
+          "keys": [
+            "a"
+          ],
+          "spreadMs": 0
+        },
+        {
+          "do": "advance",
+          "ms": 20000,
+          "expect": {
+            "calls": 1,
+            "requestedKeys": [
+              "a"
+            ]
+          }
+        },
+        {
+          "do": "answer",
+          "status": 200,
+          "decisions": {
+            "a": true,
+            "b": false
+          }
+        },
+        {
+          "do": "stream-heartbeat"
+        },
+        {
+          "do": "advance",
+          "ms": 19999,
+          "expect": {
+            "calls": 0
+          }
+        },
+        {
+          "do": "advance",
+          "ms": 1,
+          "expect": {
+            "calls": 1,
+            "changedKeys": [
+              "b"
+            ]
           }
         }
       ]

@@ -201,11 +201,19 @@ Results in a server SDK are only in memory. After a restart the cache is empty.
 - **[RC-24]** A read answers at once from the results of the one target. It never makes a call.
 - **[RC-25]** After a failed load the reads give the last known results with `STALE`, until `maxAge`. The
   next load that succeeds replaces them.
-- **[RC-26]** With a `refreshInterval`, the SDK loads again at each interval. Each load, whatever started it,
-  starts the timer again. After a failure it tries again
-  at the next interval, or at once when the network is back. The wait of section 4 is not for a client.
+- **[RC-26]** With a `refreshInterval`, the SDK loads again at each interval. Each load of **all** control points,
+  whatever started it, starts the timer again, also when it fails. A load of given keys (after a stream message)
+  does not: else frequent changes of one control point would hide a lost message about another one without an end.
+  After a failure the SDK tries again at the next interval, or at once when the network is back. The wait of
+  section 4 is not for a client.
 - **[RC-32]** An app loads at a timer only while a person can see it, and closes the stream while nobody can.
-  When it comes back it loads one time in total, also when the stream opens again. How the SDK knows it:
+  When it comes back:
+  - without `stream` it loads only when its timer would have run in between: the last load of all control points is
+    as old as `refreshInterval` or older. Else the timer goes on with the time that is left;
+  - with `stream` it loads one time in total, also when the stream opens again, because it could not hear messages;
+  - a load that failed, and the network came back while nobody could see the app: it loads one time.
+
+  How the SDK knows it:
   - web: `visibilitychange` for the screen, `online` for the network;
   - Swift: the notifications of UIKit or AppKit, and `NWPathMonitor`, where the platform has them;
   - Dart does not know Flutter: the app calls `setForeground(bool)` and `networkAvailable()`.
