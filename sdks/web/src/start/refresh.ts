@@ -82,37 +82,47 @@ export interface KeepFreshOptions {
   /** 0: no timer. */
   readonly refreshIntervalMs: number;
   readonly openStream?: ((handlers: Pick<ChangeStreamOptions, 'onOpen' | 'onChange'>) => ChangeStream) | undefined;
-  /** Runs a load after the identity changes that are under way. */
-  readonly serialized: <T>(task: () => Promise<T>) => Promise<T>;
+  /** Resolves after the identity changes that are under way. */
+  readonly settled: () => Promise<unknown>;
 }
 
 /** Starts after the first load. Returns the function that ends it. */
-export function keepFresh({ runtime, refreshIntervalMs, openStream, serialized }: KeepFreshOptions): () => void {
+export function keepFresh({ runtime, refreshIntervalMs, openStream, settled }: KeepFreshOptions): () => void {
   const isVisible = (): boolean => document.visibilityState !== 'hidden';
   let visible = isVisible();
   let failed = runtime.getState() !== 'READY';
   let timer: ReturnType<typeof setTimeout> | undefined;
   /** Wall-clock time of the last load of all control points. */
   let loadedAt = Date.now();
-  /** Loads that wait or run. */
-  let loads = 0;
-  /** What the messages of the stream named, until its load starts. */
+  /** What the next load asks for; undefined when none is needed. */
   let named: Set<string> | 'all' | undefined;
+  let isLoading = false;
   let spread: ReturnType<typeof setTimeout> | undefined;
-  let isFirstOpening = true;
 
-  const forgetMessages = (): void => {
-    clearTimeout(spread);
-    named = undefined;
+  const name = (keys: readonly string[] | undefined): void => {
+    named = keys === undefined || named === 'all' ? 'all' : new Set([...(named ?? []), ...keys]);
   };
-  const load = (controlPointKeys?: readonly string[]): void => {
-    forgetMessages();
-    loads += 1;
-    serialized(async () => {
-      if (visible) await runtime.refresh({ quiet: true, ...(controlPointKeys !== undefined ? { controlPointKeys } : {}) });
-    })
-      .catch(() => undefined)
-      .finally(() => (loads -= 1));
+  /**
+   * One load at a time; what is named while it runs is one load after it. It
+   * waits for the identity changes, and they never wait for it: their load
+   * makes its answer count for nothing.
+   */
+  const run = async (): Promise<void> => {
+    clearTimeout(spread);
+    spread = undefined;
+    if (isLoading) return;
+    isLoading = true;
+    while (named !== undefined && spread === undefined) {
+      await settled();
+      const keys = named;
+      named = undefined;
+      if (visible) await runtime.refresh({ quiet: true, ...(keys !== 'all' ? { controlPointKeys: [...keys] } : {}) }).catch(() => undefined);
+    }
+    isLoading = false;
+  };
+  const load = (): void => {
+    name(undefined);
+    void run();
   };
   const startTimer = (ms: number): void => {
     clearTimeout(timer);
@@ -126,16 +136,14 @@ export function keepFresh({ runtime, refreshIntervalMs, openStream, serialized }
     startTimer(refreshIntervalMs);
   });
   const stream = openStream?.({
-    onOpen() {
-      // The first opening loads nothing after a good load, or while the load of a page that is visible again runs (ST-4).
-      if (!isFirstOpening || (failed && loads === 0)) load();
-      isFirstOpening = false;
+    onOpen(isAtOnce) {
+      // An opening at once missed no message since the last load, or since the load that runs (ST-4).
+      if (!isAtOnce || (failed && !isLoading)) load();
     },
     onChange(keys, spreadMs) {
       if (keys?.length === 0) return;
-      const isWaiting = named !== undefined;
-      named = keys === undefined || named === 'all' ? 'all' : new Set([...(named ?? []), ...keys]);
-      if (!isWaiting) spread = setTimeout(() => load(named === 'all' ? undefined : [...(named ?? [])]), Math.random() * spreadMs);
+      name(keys);
+      spread ??= setTimeout(() => void run(), Math.random() * spreadMs);
     },
   });
   const onVisibility = (): void => {
@@ -146,7 +154,6 @@ export function keepFresh({ runtime, refreshIntervalMs, openStream, serialized }
       // With a stream always: a message can be lost. Without one, only when the timer would have run (RC-32).
       if (stream === undefined && age >= 0 && age < refreshIntervalMs) startTimer(refreshIntervalMs - age);
       else load();
-      isFirstOpening = true;
       stream?.open();
     } else {
       clearTimeout(timer);
@@ -165,7 +172,7 @@ export function keepFresh({ runtime, refreshIntervalMs, openStream, serialized }
 
   return () => {
     clearTimeout(timer);
-    forgetMessages();
+    clearTimeout(spread);
     stream?.close();
     stopLoads();
     document.removeEventListener('visibilitychange', onVisibility);

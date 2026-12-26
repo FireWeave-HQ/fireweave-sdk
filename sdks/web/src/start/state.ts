@@ -50,7 +50,7 @@ export interface StartOptions extends ResultOptions {
   readonly key?: string;
   /** Initial storage mode. 'memory' writes nothing until fw.setPersistence('localStorage'). Default 'localStorage'. */
   readonly persistence?: Persistence;
-  /** An app-supplied anonymous id (for example the analytics id), used verbatim and not stored. */
+  /** An app-supplied anonymous id (for example the analytics id), used verbatim. Stored only as the id that is registered with fw-server. */
   readonly deviceId?: string;
   /** Where [fireweave] lines go. Default: console. */
   readonly log?: (line: string) => void;
@@ -94,6 +94,8 @@ export interface Slot {
   identity?: Identity | undefined;
   /** The key the current decisions were prefetched under. */
   currentKey?: string | undefined;
+  /** The signed-in key that this page read from storage or wrote there. */
+  storedUser?: string | undefined;
   client?: FireweaveWebClient | undefined;
   problem?: StartProblem | undefined;
   ready: Promise<void>;
@@ -172,14 +174,6 @@ function notify<T>(listeners: Iterable<(value: T) => void>, value: T): void {
       // a listener's bug must not break the SDK
     }
   }
-}
-
-/** Run identity changes and refreshes one at a time, after start settles. */
-export function serialized<T>(task: () => Promise<T>): Promise<T> {
-  const s = slot();
-  const run = s.chain.then(() => s.ready).then(task);
-  s.chain = run.catch(() => undefined);
-  return run;
 }
 
 const fromLifecycle = (state: LifecycleState): StartState => (state === 'UNINITIALIZED' ? 'INITIALIZING' : state);
@@ -381,6 +375,9 @@ export function start(options: StartOptions = {}): Promise<void> {
       : loadIdentity(s.persistence, options.deviceId);
   s.identity = identity;
   s.currentKey = identity.user ?? identity.deviceId;
+  s.storedUser = identity.user;
+  // An earlier visit with 'localStorage' can have left one.
+  if (config.mode === 'remote' && s.persistence === 'memory') removeItem(STORAGE_KEYS.results);
   if (config.mode === 'local') s.log(localLine(config, controlPoints));
   setState(s, 'INITIALIZING');
 
@@ -405,8 +402,8 @@ export function start(options: StartOptions = {}): Promise<void> {
             store: resultStore({
               scope: `${config.key}\n${config.url}\n${environment?.value ?? ''}`,
               maxBytes: results.maxBytes,
-              allowed: () => s.persistence === 'localStorage',
-              log: (line) => warnOnce(s, line),
+              isAllowed: () => ownsStorage(s),
+              log: (line) => logOnce(s, line),
             }),
           },
         });
@@ -432,7 +429,7 @@ export function start(options: StartOptions = {}): Promise<void> {
           keepFresh({
             runtime,
             refreshIntervalMs: results.refreshIntervalMs,
-            serialized,
+            settled: () => s.chain,
             // The transport of the app, not the observed one: a failure of the stream is not a problem of this page.
             openStream:
               results.stream && base !== undefined
@@ -464,14 +461,24 @@ export function start(options: StartOptions = {}): Promise<void> {
 
 /** ST-8: one line for the life of the page, whatever the reasons are. */
 function noStream(s: Slot, why: string): void {
-  const once = 'no change stream';
-  if (s.warned.has(once)) return;
-  s.warned.add(once);
+  logOnce(s, `[fireweave] No change stream from fw-server (${why}). Control points still work: a change arrives with the next load.`, 'no change stream');
+}
+
+/** warnOnce for a line in the middle of a load or of the stream: a log function's bug must not end it. */
+function logOnce(s: Slot, line: string, id = line): void {
+  if (s.warned.has(id)) return;
+  s.warned.add(id);
   try {
-    s.log(`[fireweave] No change stream from fw-server (${why}). Control points still work: new results come after refreshIntervalMs.`);
+    s.log(line);
   } catch {
-    // a log function's bug must not end the stream
+    // see above
   }
+}
+
+/** False after another tab signed out, signed in somebody else or withdrew the consent: this page must not store results again. */
+function ownsStorage(s: Slot): boolean {
+  if (s.persistence !== 'localStorage' || readItem(STORAGE_KEYS.identity) !== s.storedUser) return false;
+  return s.appDeviceId || readItem(STORAGE_KEYS.deviceId) === s.identity?.deviceId;
 }
 
 export function currentStatus(): FireweaveWebStatus {
@@ -508,6 +515,7 @@ export function setPersistenceFor(mode: Persistence): void {
     return;
   }
   const user = s.currentKey !== s.identity.deviceId ? s.currentKey : undefined;
+  s.storedUser = user;
   s.identity.durable = persistIdentity(s.identity, user, s.appDeviceId);
   registerDevice(s, s.generation);
 }
@@ -515,6 +523,7 @@ export function setPersistenceFor(mode: Persistence): void {
 /** Store (or clear) the signed-in key, when persistence allows it. */
 export function rememberUser(s: Slot, user: string | undefined): void {
   if (s.config?.mode !== 'remote' || s.persistence !== 'localStorage') return;
+  s.storedUser = user;
   if (user === undefined) removeItem(STORAGE_KEYS.identity);
   else writeItem(STORAGE_KEYS.identity, user);
 }

@@ -17,8 +17,8 @@ export interface ChangeStreamOptions {
   readonly url: string;
   readonly apiKey: string;
   readonly fetch: typeof fetch;
-  /** The first byte of a stream arrived. */
-  readonly onOpen: () => void;
+  /** The first byte of a stream arrived. `isAtOnce`: it is the first try after `open()`, without a wait before it. */
+  readonly onOpen: (isAtOnce: boolean) => void;
   /** These control points changed; undefined means all of them. */
   readonly onChange: (keys: readonly string[] | undefined, spreadMs: number) => void;
   /** Why there is no stream. */
@@ -37,21 +37,20 @@ export function changeStream(options: ChangeStreamOptions): ChangeStream {
   /** Wall-clock time of the next stream. */
   let notBefore = 0;
 
-  const connect = async (): Promise<void> => {
+  const connect = async (isAtOnce: boolean): Promise<void> => {
     const mine = new AbortController();
     connection = mine;
-    const isCurrent = (): boolean => connection === mine;
-    const wait = await run(options, mine, isCurrent);
-    if (!isCurrent()) return;
+    const wait = await run(options, mine, isAtOnce, () => connection === mine);
+    if (connection !== mine) return;
     notBefore = Date.now() + wait;
-    schedule();
+    schedule(false);
   };
-  const schedule = (): void => {
+  const schedule = (isAtOnce: boolean): void => {
     if (notBefore === NEVER) return;
     // At most the longest wait: the clock of the device can go back.
     const wait = Math.min(notBefore - Date.now(), RETRY_MAX_MS);
-    if (wait <= 0) void connect();
-    else timer = setTimeout(() => void connect(), wait);
+    if (wait <= 0) void connect(isAtOnce);
+    else timer = setTimeout(() => void connect(false), wait);
   };
   const close = (): void => {
     clearTimeout(timer);
@@ -62,14 +61,14 @@ export function changeStream(options: ChangeStreamOptions): ChangeStream {
   return {
     open() {
       close();
-      schedule();
+      schedule(true);
     },
     close,
   };
 }
 
 /** Runs one stream to its end. Gives the time until the next one. Never rejects. */
-async function run(options: ChangeStreamOptions, controller: AbortController, isCurrent: () => boolean): Promise<number> {
+async function run(options: ChangeStreamOptions, controller: AbortController, isAtOnce: boolean, isCurrent: () => boolean): Promise<number> {
   // The stream is open at its first byte: a proxy can send the headers and hold the data back.
   let openedAt: number | undefined;
   let silence: ReturnType<typeof setTimeout> | undefined;
@@ -77,16 +76,25 @@ async function run(options: ChangeStreamOptions, controller: AbortController, is
     clearTimeout(silence);
     silence = setTimeout(() => controller.abort(), SILENCE_MS);
   };
+  const { signal } = controller;
+  // An own fetch can ignore the signal.
+  const ended = new Promise<void>((resolve) => signal.addEventListener('abort', () => resolve(), { once: true }));
   heard();
   let why = 'no answer';
   let isStopping = false;
   let wait = RETRY_MIN_MS + Math.random() * (RETRY_MAX_MS - RETRY_MIN_MS);
-  try {
+  const onBytes = (): void => {
+    heard();
+    if (openedAt !== undefined) return;
+    openedAt = Date.now();
+    options.onOpen(isAtOnce);
+  };
+  const attempt = async (): Promise<void> => {
     const response = await options.fetch(options.url, {
       method: 'POST',
       headers: { 'content-type': 'application/json', accept: 'text/event-stream', authorization: `Bearer ${options.apiKey}` },
       body: '{}',
-      signal: controller.signal,
+      signal,
     });
     const { status, body } = response;
     if (status !== 200) {
@@ -97,16 +105,14 @@ async function run(options: ChangeStreamOptions, controller: AbortController, is
       why = 'the answer is not a stream';
       if (response.headers.get('content-type')?.startsWith('text/event-stream') === true && body !== null) {
         why = 'the connection ends at once or has no data';
-        await readMessages(body, options.onChange, isCurrent, () => {
-          heard();
-          if (openedAt !== undefined) return;
-          openedAt = Date.now();
-          options.onOpen();
-        });
+        await readMessages(body, options.onChange, signal, onBytes);
       }
     }
+  };
+  try {
+    await Promise.race([attempt(), ended]);
   } catch {
-    // The connection broke, it was silent for too long, or the transport is not one of fetch.
+    // The connection broke, or the transport is not one of fetch.
   }
   clearTimeout(silence);
   if (!isCurrent()) return wait;
@@ -120,7 +126,7 @@ async function run(options: ChangeStreamOptions, controller: AbortController, is
 async function readMessages(
   body: ReadableStream<Uint8Array>,
   onChange: ChangeStreamOptions['onChange'],
-  isCurrent: () => boolean,
+  signal: AbortSignal,
   onBytes: () => void,
 ): Promise<void> {
   const reader = body.getReader();
@@ -130,7 +136,7 @@ async function readMessages(
   let data = '';
   for (;;) {
     const { done, value } = await reader.read();
-    if (done || !isCurrent()) return;
+    if (done || signal.aborted) return;
     onBytes();
     const lines = (rest + decoder.decode(value, { stream: true })).split('\n');
     rest = lines.pop() ?? '';

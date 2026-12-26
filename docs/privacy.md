@@ -30,11 +30,11 @@ None. A read sends only the evaluate request. `sendExposure` is deprecated and d
 | --- | --- |
 | `fireweave.device-id` | the anonymous device id that the SDK made; not an id that you supply |
 | `fireweave.identity` | the `targetingKey` of the last `fw.identify()` |
-| `fireweave.device-registered` | the device id that is registered with fw-server |
-| `fireweave.results` | the last results of this browser: for each control point its key, the answer of fw-server (value, variant, reason, payload) and the time of the answer |
+| `fireweave.device-registered` | the device id that is registered with fw-server, as it is. This can be an id that you supply with `start({ deviceId })`, so do not use an email address there |
+| `fireweave.results` | the last results of this browser. For each control point: its key; the answer of fw-server (found, enabled, value, variant, reason, reason code, version, payload, quota limit); the time of the answer; the number of the load; and if the last answer left it out. For the whole record: a hash of the FireWeave key, the endpoint and the environment, and a hash of the `targetingKey` |
 
-- `fireweave.results` is there so that a page that starts without a network gives the last known results, for at most `cache.maxAgeMs` (24 hours by default). It is new after 3.1 and needs no option. It does not contain the FireWeave key, the `targetingKey` or an attribute: one hash of the key, the endpoint, the environment and the `targetingKey` says which record it is.
-- Each load that succeeds replaces the record. `fw.reset()` of a signed-in user, `fw.identify()` of another user, `fw.forget()` and `fw.setPersistence('memory')` delete it. A record larger than `cache.maxBytes` (1 MB by default) is not stored.
+- `fireweave.results` is there so that a page that starts without a network gives the last known results, for at most `cache.maxAgeMs` (24 hours by default). It is new after 3.1 and needs no option. It does not contain the FireWeave key, the `targetingKey` or an attribute as text. The hashes are short (32 bit) and only tell records apart: a person who has the record and a list of ids can test which id fits. An older record is not used, but it stays in the browser until the next visit replaces or deletes it.
+- Each load that succeeds replaces the record. `fw.reset()` of a signed-in user, `fw.identify()` of another user, `fw.forget()`, `fw.setPersistence('memory')` and `start({ persistence: 'memory' })` delete it. After a sign-out in one tab, another tab that is still open does not write the record again. It keeps its own results in memory until it closes. A record larger than `cache.maxBytes` (1 MB by default) is not stored.
 - Any script of the same origin can read `localStorage`. Do not put a secret into the value of a control point.
 
 ## 2. PII policy

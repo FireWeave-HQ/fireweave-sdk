@@ -170,6 +170,123 @@ test('after a load of some keys that failed, the next message loads all', async 
   assert.equal(fw.controlPoints.getBooleanDetails('b', false).reason, 'TARGETING_MATCH');
 });
 
+test('with a slow server: one load at a time, one load for all that comes in between, and reset() does not wait for it', async () => {
+  await begin();
+  await fw.identify('alice');
+  const before = server.calls;
+  const gates: Array<() => void> = [];
+  server.answer = { decisions: { a: false } };
+  const hold = () => (server.gate = new Promise((resolve) => gates.push(resolve)));
+  hold();
+  for (let i = 0; i < 30; i += 1) {
+    server.change([`k${i}`], 0);
+    await clock.advance(20);
+  }
+  for (let i = 0; i < 10; i += 1) {
+    setVisible(false);
+    setVisible(true);
+  }
+  await settle();
+  assert.equal(server.calls - before, 1);
+  server.gate = undefined;
+  server.answer = { decisions: { a: true, device: true } };
+  await fw.reset();
+  assert.equal(server.targets.at(-1), fw.deviceId());
+  assert.equal(a().value, true);
+  gates[0]!();
+  await clock.advance(0);
+  assert.equal(a().value, true, 'the answer for alice is dropped');
+  assert.equal(server.calls - before, 3, 'one load for the messages and the returns');
+  assert.equal(server.targets.at(-1), fw.deviceId());
+});
+
+test('shutdown while a load waits for identify ends everything', async () => {
+  await begin();
+  const rejections: unknown[] = [];
+  const onRejection = (reason: unknown) => void rejections.push(reason);
+  process.on('unhandledRejection', onRejection);
+  const before = server.calls;
+  server.gate = new Promise(() => undefined);
+  void fw.identify('alice');
+  await settle();
+  server.change(['a'], 0);
+  await clock.advance(0);
+  assert.equal(server.calls, before + 1, 'the message waits for the load of identify');
+  await fw.shutdown();
+  server.gate = undefined;
+  await clock.advance(MINUTE);
+  process.off('unhandledRejection', onRejection);
+  assert.deepEqual([rejections, clock.pending(), server.open], [[], 0, 0]);
+});
+
+test('a message during a load keeps its own spread; also one during the load of identify', async () => {
+  await begin();
+  let release!: () => void;
+  server.gate = new Promise((resolve) => (release = resolve));
+  const alice = fw.identify('alice');
+  await settle();
+  server.change(['a'], 0);
+  await clock.advance(0);
+  assert.equal(server.calls, 2);
+  release();
+  await alice;
+  await settle();
+  assert.deepEqual([server.calls, server.requestedKeys, server.targets.at(-1)], [3, ['a'], 'alice']);
+  server.gate = new Promise((resolve) => (release = resolve));
+  server.change(['a'], 0);
+  await clock.advance(0);
+  server.change(['b'], 10 * SECOND);
+  await settle();
+  release();
+  await clock.advance(5 * SECOND - 1);
+  assert.equal(server.calls, 4);
+  await clock.advance(1);
+  assert.deepEqual([server.calls, server.requestedKeys], [5, ['b']]);
+});
+
+test('a stream that opens again after 0 seconds loads one time too', async () => {
+  await begin();
+  await live(MINUTE);
+  Math.random = () => 0;
+  server.end();
+  await settle();
+  assert.deepEqual([server.calls, server.streams], [2, 2]);
+});
+
+test('a stream that opens after a wait loads one time: at a return, after SERVER_STOPPING, with no timer', async () => {
+  server.streamAnswer = { status: 503, error: 'SERVER_STOPPING' };
+  await begin({ refreshIntervalMs: 0 });
+  setVisible(false);
+  setVisible(true);
+  await settle();
+  assert.deepEqual([server.calls, server.streams], [2, 1]);
+  server.streamAnswer = {};
+  server.answer = { decisions: { a: false } };
+  await clock.advance(10 * SECOND);
+  assert.deepEqual([server.calls, server.streams, a().value], [3, 2, false]);
+});
+
+test('a fetch that ignores the signal: a silent stream is opened again, and no timer is left', async () => {
+  await begin({
+    fetch: ((url: string, init: RequestInit) => server.fetch(url, url.endsWith('/stream') ? { ...init, signal: null } : init)) as typeof fetch,
+  });
+  await clock.advance(30 * SECOND);
+  await clock.advance(10 * SECOND);
+  assert.equal(server.streams, 2);
+  setVisible(false);
+  await settle();
+  server.send(': keepalive\n\n');
+  await settle();
+  await fw.shutdown();
+  await settle();
+  assert.equal(clock.pending(), 0);
+  setVisible(true);
+  let streams = 0;
+  await begin({ fetch: ((url: string, init: RequestInit) => (url.endsWith('/stream') ? ((streams += 1), new Promise(() => undefined)) : server.fetch(url, init))) as typeof fetch });
+  await clock.advance(4 * MINUTE);
+  assert.equal(streams, 2);
+});
+
 test('data that cannot be read means all; other events and pieces of a line are nothing', async () => {
   await begin();
   server.send('event: hello\ndata: {}\n\n: keepalive\n\n');

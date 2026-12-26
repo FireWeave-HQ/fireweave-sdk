@@ -41,6 +41,8 @@ export interface PrefetchResult extends ReadonlyMap<string, AdapterResolution> {
 export interface StoredResult {
   readonly resolution: AdapterResolution;
   readonly at: number;
+  /** The number of the load that gave it; 0 for a result from the store. */
+  readonly load: number;
   /** The last answer said nothing about this control point, so this is a last known result. */
   readonly kept?: boolean;
 }
@@ -49,9 +51,9 @@ export type StoredResults = ReadonlyMap<string, StoredResult>;
 
 /** Keeps the results of one target on the device (spec/result-cache.md RC-33). It never throws. */
 export interface ResultStore {
+  /** The results of this target. It deletes those of another target. */
   read(targetingKey: string): StoredResults | undefined;
   write(targetingKey: string, results: StoredResults): void;
-  delete(): void;
 }
 
 export interface PrefetchOptions {

@@ -115,31 +115,63 @@ function changedKeys(before: StoredResults, after: StoredResults, read: (result:
   return [...new Set([...before.keys(), ...after.keys()])].filter((key) => text(before.get(key)) !== text(after.get(key)));
 }
 
-/**
- * The results after an answer. It replaces the results of `only`, or all of
- * them. A control point that the answer says nothing about keeps its last known
- * result (RC-11): one that was asked and is missing, one that is missing in an
- * incomplete answer, and one that the quota held back.
- */
-function mergeAnswer(answer: PrefetchResult, only: readonly string[] | undefined, lastKnown: () => StoredResults | undefined): StoredResults {
-  const at = Date.now();
-  const results = new Map<string, StoredResult>();
-  const known = only !== undefined || answer.incomplete === true ? lastKnown() : undefined;
-  for (const [key, result] of known ?? []) {
-    results.set(key, only !== undefined && !only.includes(key) ? result : { ...result, kept: true });
-  }
-  for (const [key, resolution] of answer) {
-    if (resolution.found === false && resolution.quotaLimited === true && results.has(key)) continue;
-    results.set(key, { resolution, at });
-  }
-  return results;
+/** One answer of a load. */
+interface Answer {
+  readonly results: PrefetchResult;
+  /** The control points that were asked; undefined means all. */
+  readonly only: readonly string[] | undefined;
+  readonly load: number;
 }
 
-/** RC-29: an object value gets the first-level fields that only the default has. The same object when nothing is missing, so a render can compare it. */
+/**
+ * The results after an answer. It replaces the results of `only`, or all of
+ * them, but never a result of a later load (RC-17). A control point that the
+ * answer says nothing about keeps its last known result (RC-11): one that was
+ * asked and is missing, one that is missing in an incomplete answer, and one
+ * that the quota held back.
+ */
+function mergeAnswer(known: StoredResults | undefined, { results, only, load }: Answer): StoredResults {
+  const at = Date.now();
+  const merged = new Map<string, StoredResult>();
+  for (const [key, result] of known ?? []) {
+    if (result.load > load || (only !== undefined && !only.includes(key))) merged.set(key, result);
+    else if (only !== undefined || results.incomplete === true) merged.set(key, { ...result, kept: true });
+  }
+  for (const [key, resolution] of results) {
+    const before = merged.get(key);
+    if (before !== undefined && (before.load > load || (resolution.found === false && resolution.quotaLimited === true))) continue;
+    merged.set(key, { resolution, at, load });
+  }
+  return merged;
+}
+
+/** Filled objects by the object of the result, then by the JSON of the default. */
+const filledObjects = new WeakMap<object, Map<string, JsonValue>>();
+/** shortcut: a default with a time or a random number is new at each read, so more than this start again. */
+const MAX_FILLED = 100;
+
+/**
+ * RC-29: an object value gets the first-level fields that only the default has.
+ * The same result and default give the same object: a render compares it
+ * (React's `useSyncExternalStore` never ends otherwise).
+ */
 function withDefaultFields(value: JsonValue, defaultValue: JsonValue): JsonValue {
   const isRecord = (v: JsonValue): v is { [key: string]: JsonValue } => v !== null && typeof v === 'object' && !Array.isArray(v);
   if (!isRecord(value) || !isRecord(defaultValue)) return value;
-  return Object.keys(defaultValue).every((field) => Object.prototype.hasOwnProperty.call(value, field)) ? value : { ...defaultValue, ...value };
+  if (Object.keys(defaultValue).every((field) => Object.prototype.hasOwnProperty.call(value, field))) return value;
+  const filled = { ...defaultValue, ...value };
+  let id: string;
+  try {
+    id = JSON.stringify(defaultValue);
+  } catch {
+    return filled; // a default with a cycle
+  }
+  let known = filledObjects.get(value);
+  if (known === undefined || known.size >= MAX_FILLED) filledObjects.set(value, (known = new Map()));
+  const last = known.get(id);
+  if (last !== undefined) return last;
+  known.set(id, filled);
+  return filled;
 }
 
 export class FireweaveWebRuntime {
@@ -150,6 +182,14 @@ export class FireweaveWebRuntime {
   private results: StoredResults = new Map();
   /** The target that `results` belong to. */
   private resultsOf: string | undefined;
+  /** The target changed, its load failed, and it has no last known results. */
+  private hasNothing = false;
+  /** Loads have numbers: which one is later does not depend on which one ends later. */
+  private loads = 0;
+  /** The first load for the current target. The answer of an earlier one counts for nothing (RC-28). */
+  private firstLoad = 0;
+  /** The latest load of all control points that gave an answer. */
+  private answered = 0;
   /** Why the last load failed. Reads look at it only while the state is STALE. */
   private loadError = new FireweaveError('BackendUnavailable');
   private globalContext: ContextInput;
@@ -222,26 +262,24 @@ export class FireweaveWebRuntime {
    * bucket on that id rather than on an anonymous one. Returns the keys whose
    * decisions changed, so a provider can emit a targeted ConfigurationChanged.
    *
-   * `forget` is the sign-out path: when the load fails, the results of the
-   * previous target go away instead of staying as last known results.
+   * Until the load ends, reads give the results of the previous target. When it
+   * fails they do not: results belong to one target (RC-25).
    */
-  async setContext(context: ContextInput, options: { readonly forget?: boolean } = {}): Promise<readonly string[]> {
-    if (context.targetingKey !== this.globalContext.targetingKey) this.config.results?.store?.delete();
+  async setContext(context: ContextInput): Promise<readonly string[]> {
+    // `read` deletes the record of another target, now and not after the load.
+    if (context.targetingKey !== this.globalContext.targetingKey) this.config.results?.store?.read(context.targetingKey ?? '');
     this.globalContext = { ...context };
+    this.firstLoad = this.loads + 1;
     const before = this.results;
-    await this.load(options);
+    await this.refresh();
     return changedKeys(before, this.results, (result) => result?.resolution);
   }
 
   /** Re-run the prefetch against the current global context. */
-  refresh(options: RefreshOptions = {}): Promise<void> {
-    return this.load(options);
-  }
-
-  private async load(options: RefreshOptions & { readonly forget?: boolean }): Promise<void> {
+  async refresh(options: RefreshOptions = {}): Promise<void> {
     if (this.state === 'SHUTDOWN') return;
 
-    const context = this.globalContext;
+    const load = (this.loads += 1);
     let only: readonly string[] | undefined;
     const settle = (next: LifecycleState, results: StoredResults): void => {
       const changed = changedKeys(this.results, results, (result) => result?.resolution.value);
@@ -252,7 +290,7 @@ export class FireweaveWebRuntime {
 
     let canonical: CanonicalContext;
     try {
-      canonical = canonicalizeContext(mergeContexts(context), this.contextPolicy);
+      canonical = canonicalizeContext(mergeContexts(this.globalContext), this.contextPolicy);
     } catch {
       settle('ERROR', this.results);
       return;
@@ -261,10 +299,12 @@ export class FireweaveWebRuntime {
     const lastKnown = (): StoredResults | undefined =>
       this.resultsOf === target ? this.results : this.config.results?.store?.read(target);
     const failed = (error: FireweaveError): void => {
+      if (load < this.answered) return settle(this.state, this.results);
       this.loadError = error;
-      const known = options.forget === true ? new Map<string, StoredResult>() : lastKnown();
+      const known = lastKnown();
+      this.hasNothing ||= known === undefined && this.resultsOf !== undefined;
       if (known !== undefined) this.resultsOf = target;
-      settle('STALE', known ?? this.results);
+      settle('STALE', known ?? new Map());
     };
 
     const timeoutMs = this.config.flagsReadyTimeoutMs ?? DEFAULT_FLAGS_READY_TIMEOUT_MS;
@@ -283,7 +323,7 @@ export class FireweaveWebRuntime {
           timer = setTimeout(() => resolve(TIMED_OUT), timeoutMs);
         }),
       ]);
-      if (this.isOutdated(context)) return;
+      if (this.isOutdated(load)) return;
 
       if (result === TIMED_OUT) {
         // Fail OPEN (boot continues) but not SILENT: reads will carry STALE and
@@ -294,12 +334,17 @@ export class FireweaveWebRuntime {
         return;
       }
 
-      const results = mergeAnswer(result, only, lastKnown);
+      if (load < this.answered) return settle(this.state, this.results);
+      const known = this.resultsOf === target || result.incomplete === true ? lastKnown() : undefined;
+      const results = mergeAnswer(known, { results: result, only, load });
       this.resultsOf = target;
-      settle('READY', results);
+      this.hasNothing = false;
+      if (only === undefined) this.answered = load;
+      // Results of some control points do not make the others new after a later load that failed.
+      settle(only === undefined ? 'READY' : this.state, results);
       this.config.results?.store?.write(target, results);
     } catch (err) {
-      if (this.isOutdated(context)) return;
+      if (this.isOutdated(load)) return;
       failed(isFireweaveError(err) ? err : new FireweaveError('BackendUnavailable'));
     } finally {
       if (timer !== undefined) clearTimeout(timer);
@@ -307,8 +352,8 @@ export class FireweaveWebRuntime {
   }
 
   /** RC-28: the target changed, or the page shut down, while a load ran: its answer counts for nothing. */
-  private isOutdated(context: ContextInput): boolean {
-    return this.getState() === 'SHUTDOWN' || this.globalContext !== context;
+  private isOutdated(load: number): boolean {
+    return this.getState() === 'SHUTDOWN' || load < this.firstLoad;
   }
 
   /**
@@ -365,6 +410,7 @@ export class FireweaveWebRuntime {
       // A cache miss while STALE is not a missing control point — it is an
       // unanswered question. Reporting FLAG_NOT_FOUND there would send a
       // caller hunting for a flag that may well exist.
+      if (this.state === 'STALE' && this.hasNothing) return this.errorDecision(controlPointKey, defaultValue, this.loadError);
       if (this.state === 'STALE') {
         return {
           controlPointKey,

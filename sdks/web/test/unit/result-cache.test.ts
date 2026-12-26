@@ -158,11 +158,15 @@ test('shutdown ends the timer', async () => {
 
 test('the last target wins when two loads run at the same time', async () => {
   const answers = new Map<string, () => void>();
+  const refusals = new Map<string, () => void>();
   const runtime = new FireweaveWebRuntime({
     name: 'other',
     async initialize() {},
     prefetch: ({ targetingKey }) =>
-      new Promise((resolve) => answers.set(targetingKey!, () => resolve(new Map([['who', { found: true, value: targetingKey! }]])))),
+      new Promise((resolve, reject) => {
+        refusals.set(targetingKey!, () => reject(new Error('down')));
+        answers.set(targetingKey!, () => resolve(new Map([['who', { found: true, value: targetingKey! }]])));
+      }),
     async shutdown() {},
     features: () => ({}),
   });
@@ -174,6 +178,15 @@ test('the last target wins when two loads run at the same time', async () => {
   answers.get('one')!();
   await one;
   assert.equal(runtime.evaluateSync('who', 'string', '').value, 'two');
+  const alice = runtime.setContext({ targetingKey: 'alice' });
+  const bob = runtime.setContext({ targetingKey: 'bob' });
+  await settle();
+  refusals.get('bob')!();
+  await bob;
+  answers.get('alice')!();
+  await alice;
+  assert.equal(runtime.evaluateSync('who', 'string', '').value, '', 'also when the load of the last target failed');
+  void runtime.setContext({ targetingKey: 'two' });
   const three = runtime.refresh();
   await settle();
   await runtime.shutdown();
@@ -242,19 +255,109 @@ test('an age below zero is too old', async () => {
   assert.deepEqual(a(), [false, 'ERROR', 'Network']);
 });
 
-test('identify that fails keeps the results, as in 3.1; reset and forget that fail delete them', async () => {
+test('a change of the target that fails gives the default with the error, never the results of the person before', async () => {
+  const gone = [false, 'ERROR', 'Network'];
   await begin();
-  server.answer = offline;
-  await fw.identify('user-1');
-  assert.deepEqual(a(), [true, 'STALE']);
-  await fw.reset();
-  assert.deepEqual(a(), [false, 'STALE']);
+  for (const change of [() => fw.identify('alice'), () => fw.identify('bob'), () => fw.reset(), () => fw.forget()]) {
+    server.answer = { decisions: { a: true } };
+    await fw.client()!.runtime.refresh();
+    assert.deepEqual(a(), [true, 'TARGETING_MATCH']);
+    server.answer = offline;
+    await change();
+    assert.deepEqual(a(), gone);
+    await fw.client()!.runtime.refresh();
+    assert.deepEqual(a(), gone, 'also after the next failure');
+  }
   server.answer = { decisions: { a: true } };
-  await fw.identify('user-1');
+  await fw.client()!.runtime.refresh();
   assert.deepEqual(a(), [true, 'TARGETING_MATCH']);
   server.answer = offline;
-  await fw.forget();
-  assert.deepEqual(a(), [false, 'STALE']);
+  await fw.client()!.runtime.refresh();
+  assert.equal(fw.controlPoints.getBooleanDetails('missing', false).reason, 'STALE', 'as in 3.1');
+});
+
+test('stored results never go to another person', async () => {
+  await begin();
+  await fw.identify('alice');
+  server.answer = offline;
+  await reload();
+  assert.deepEqual(a(), [true, 'STALE'], 'alice, without a network');
+  await fw.identify('bob');
+  assert.deepEqual(a(), [false, 'ERROR', 'Network']);
+  await fw.client()!.runtime.refresh();
+  assert.deepEqual(a(), [false, 'ERROR', 'Network']);
+  await reload();
+  assert.equal(a()[0], false);
+});
+
+test('stored results of the new target are its last known results', async () => {
+  await begin({ deviceId: 'd' });
+  await fw.identify('alice');
+  localStorage.removeItem('fireweave.identity');
+  server.answer = { status: 502 };
+  const record = localStorage.getItem(RECORD)!;
+  await reload({ deviceId: 'd' });
+  localStorage.setItem(RECORD, record);
+  await fw.identify('alice');
+  assert.deepEqual(a(), [true, 'STALE']);
+});
+
+test('an answer never replaces a result of a later load', async () => {
+  const waiting: Array<(value?: JsonValue) => void> = [];
+  const runtime = new FireweaveWebRuntime({
+    name: 'other',
+    async initialize() {},
+    prefetch: (_context, options) =>
+      new Promise((resolve, reject) =>
+        waiting.push((value) =>
+          value === undefined
+            ? reject(new Error('down'))
+            : resolve(typeof value === 'object' ? new Map() : new Map((options?.controlPointKeys ?? ['a', 'b']).map((key) => [key, { found: true, value }]))),
+        ),
+      ),
+    async shutdown() {},
+    features: () => ({}),
+  });
+  const read = () => ['a', 'b'].map((key) => runtime.evaluateSync(key, 'number', 0)).map(({ value, reason }) => `${value} ${reason}`);
+  const NEW = 'TARGETING_MATCH';
+  const load = (keys?: string[]) => runtime.refresh(keys !== undefined ? { controlPointKeys: keys } : {});
+  const end = async (n: number, value?: JsonValue) => {
+    waiting[n]!(value);
+    await settle();
+  };
+  void runtime.setContext({ targetingKey: 'u' });
+  await settle();
+  await end(0, 1);
+  void load();
+  void load(['a']);
+  await settle();
+  await end(2, 3);
+  await end(1, 2);
+  assert.deepEqual(read(), [`3 ${NEW}`, `2 ${NEW}`], 'an older load of all does not touch a');
+  void load(['a']);
+  void load();
+  void load();
+  await settle();
+  await end(5, 6);
+  await end(3, 4);
+  await end(4);
+  assert.deepEqual(read(), [`6 ${NEW}`, `6 ${NEW}`], 'older loads, one good and one that failed, change nothing');
+  void load();
+  void load();
+  await settle();
+  waiting[7]!({ gone: true });
+  await settle();
+  await end(6, 9);
+  assert.equal(runtime.evaluateSync('b', 'number', 0).errorKind, 'ControlPointNotFound', 'what a later load removed stays away');
+  void load();
+  await settle();
+  await end(8, 6);
+  void load(['a']);
+  void load();
+  await settle();
+  await end(10);
+  await end(9, 7);
+  assert.deepEqual(read(), ['7 STALE', '6 STALE'], 'a load of a does not make b new');
 });
 
 // ── stored results ──────────────────────────────────────────────────────────
@@ -293,7 +396,6 @@ test('a record is for one key, url, environment and target', async () => {
     assert.deepEqual(a(), [true, 'STALE']);
     await reload({ ...same, ...other });
     assert.deepEqual(a(), [false, 'STALE'], JSON.stringify(other));
-    assert.equal(localStorage.getItem(RECORD), null);
   }
 });
 
@@ -332,6 +434,55 @@ test("persistence 'memory' writes no results, and deletes them when it comes lat
 test('local mode writes nothing', async () => {
   await start({ mode: 'local', controlPoints: { a: { local: true } }, log: () => undefined });
   assert.equal(localStorage.length, 0);
+});
+
+test('after a sign-out in one tab another tab writes no record again', async () => {
+  await begin();
+  await fw.identify('alice');
+  const refresh = () => fw.client()!.runtime.refresh();
+  await refresh();
+  assert.notEqual(localStorage.getItem(RECORD), null);
+  localStorage.removeItem('fireweave.identity');
+  localStorage.removeItem(RECORD);
+  await refresh();
+  assert.equal(localStorage.getItem(RECORD), null, 'reset() in the other tab');
+  localStorage.setItem('fireweave.identity', 'bob');
+  await refresh();
+  assert.equal(localStorage.getItem(RECORD), null, 'bob signed in there');
+  await fw.reset();
+  assert.notEqual(localStorage.getItem(RECORD), null);
+  localStorage.clear();
+  await refresh();
+  assert.equal(localStorage.length, 0, 'forget() in the other tab');
+  fw.setPersistence('memory');
+  fw.setPersistence('localStorage');
+  await refresh();
+  assert.notEqual(localStorage.getItem(RECORD), null);
+});
+
+test("start({ persistence: 'memory' }) deletes the record of an earlier visit", async () => {
+  await begin();
+  await reload({ persistence: 'memory' });
+  assert.equal(localStorage.getItem(RECORD), null);
+});
+
+test('an offline start of another project on this origin leaves the record alone', async () => {
+  await begin();
+  server.answer = offline;
+  await reload({ key: `${BROWSER_KEY}2` });
+  assert.equal(a()[0], false);
+  await reload();
+  assert.deepEqual(a(), [true, 'STALE']);
+});
+
+test('a log function that throws does not make a good load old', async () => {
+  await begin({
+    cache: { maxBytes: 1 },
+    log: () => {
+      throw new Error('a bug of the app');
+    },
+  });
+  assert.deepEqual(a(), [true, 'TARGETING_MATCH']);
 });
 
 test('the record has no key and no device id of the app', async () => {
@@ -443,11 +594,14 @@ test('each wrong option gets its default, with one line for all of them', async 
   assert.equal(fw.controlPoints.getStringDetails('b', '').reason, 'ERROR', 'the good value beside it applies');
 });
 
-test('an object read gives the same object again when no field is missing', async () => {
+test('an object read gives the same object for the same result and default', async () => {
   server.answer = { decisions: { o: { x: 1 } } };
   await begin();
   const read = (fallback: JsonValue) => fw.controlPoints.getObjectValue('o', fallback);
   assert.equal(read({ x: 0 }), read({ x: 0 }));
+  assert.equal(read({ x: 0, y: 1 }), read({ x: 0, y: 1 }), 'also when a field is missing, and for a default that is written in the call');
+  assert.equal(read({ y: 1 }), read({ y: 1 }));
+  assert.deepEqual(read({ y: 2 }), { x: 1, y: 2 });
   assert.deepEqual(read({ x: 0, toString: 'y' }), { x: 1, toString: 'y' });
   assert.deepEqual(read({}), { x: 1 }, 'a read does not change the result');
 });
