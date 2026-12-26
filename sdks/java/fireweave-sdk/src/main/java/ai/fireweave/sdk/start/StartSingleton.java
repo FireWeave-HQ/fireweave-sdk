@@ -163,7 +163,7 @@ final class StartSingleton {
             return failResolveLocked(StartResolver.configError("StartOptions.env threw "
                     + e.getClass().getName() + " while the start profile read its variables."), isImplicit, lines);
         }
-        InitOptions init = initOptions(r, opts);
+        InitOptions init = initOptions(r, opts, lines);
         String sig = signatureOf(r, opts.instanceId(), init);
 
         if (state == StartState.READY) {
@@ -261,7 +261,7 @@ final class StartSingleton {
         // a failed or shut-down start stays the same after it.
     }
 
-    private static InitOptions initOptions(StartResolver.Resolved r, StartOptions opts) {
+    private static InitOptions initOptions(StartResolver.Resolved r, StartOptions opts, List<Line> lines) {
         if (r.mode == Mode.LOCAL) {
             return InitOptions.builder(Mode.LOCAL)
                     .controlPoints(r.controlPoints.localValues())
@@ -272,7 +272,13 @@ final class StartSingleton {
         InitOptions.Builder b = InitOptions.builder(Mode.REMOTE).apiKey(r.key).apiUrl(r.url)
                 .refreshInterval(opts.refreshInterval()).stream(opts.stream()).cache(opts.cache())
                 .onCallFailure(StartSingleton::observeRemote)
-                .log(StartSingleton::warn);
+                .log(line -> {
+                    if (Thread.holdsLock(LOCK)) {
+                        warnOnce(lines, line); // start logs it after the lock is released
+                    } else {
+                        warn(line);
+                    }
+                });
         if (r.allowedHosts != null) {
             b.allowedHosts(new java.util.LinkedHashSet<>(r.allowedHosts));
         }

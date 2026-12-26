@@ -15,6 +15,7 @@ import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 
 import java.io.IOException;
 import java.net.InetSocketAddress;
@@ -28,6 +29,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -190,6 +192,52 @@ class StartResultsTest {
         status = 429;
         assertTrue(Fw.controlPoints().forTarget(USER).getBooleanValue("a", false));
         assertEquals(ErrorKind.RateLimited, Fw.status().lastErrorKind());
+    }
+
+    /** The log function of the app runs while a failed call is reported, or while a start warns. */
+    @Test
+    @Timeout(20)
+    void aLogFunctionCanReadTheSameControlPointOrShutDown() throws Exception {
+        List<Runnable> reads = List.of(() -> Fw.controlPoints().getBooleanDetails("a", false, USER),
+                () -> Fw.controlPoints().forTarget(USER).getBooleanDetails("a", false));
+        List<Runnable> inTheLog = List.of(reads.get(0), reads.get(1), Fw::shutdown, () -> inAnotherThread(reads.get(0)),
+                () -> inAnotherThread(reads.get(1)), () -> inAnotherThread(Fw::shutdown));
+        status = 503;
+        for (Runnable read : reads) {
+            for (Runnable log : inTheLog) {
+                Fw.resetForTests(new HashMap<String, String>()::get, () -> "api-pod-1");
+                AtomicInteger logged = new AtomicInteger();
+                Fw.start(remote().refreshInterval(REFRESH).log(line -> {
+                    logged.incrementAndGet();
+                    log.run();
+                }).build());
+                read.run();
+                assertEquals(1, logged.get());
+            }
+        }
+        for (Runnable log : inTheLog) {
+            Fw.resetForTests(new HashMap<String, String>()::get, () -> "api-pod-1");
+            AtomicInteger logged = new AtomicInteger();
+            Fw.start(remote().stream(true).refreshInterval(Duration.ZERO).log(line -> {
+                if (logged.incrementAndGet() == 1) {
+                    log.run();
+                }
+            }).build());
+            assertTrue(logged.get() > 0);
+        }
+    }
+
+    private static void inAnotherThread(Runnable work) {
+        Thread thread = new Thread(work);
+        thread.start();
+        try {
+            thread.join(3_000);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+        if (thread.isAlive()) {
+            throw new AssertionError("hangs"); // an Error: the SDK catches only a RuntimeException of the log
+        }
     }
 
     @Test
