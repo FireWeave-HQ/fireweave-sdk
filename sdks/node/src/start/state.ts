@@ -25,7 +25,7 @@ import {
   type ResultOptions,
 } from '../index.js';
 import { SDK_CHANNEL, SDK_VERSION } from './build-info.js';
-import { envFromBag, processEnv, type EnvReader } from './env.js';
+import { envFromBag, letProcessExit, processEnv, type EnvReader } from './env.js';
 import { toLocalControlPoints, type ControlPointMap } from './control-points.js';
 import { deriveInstanceKey, type InstanceKey } from './instance.js';
 import { resolveStart, type ResolvedStart, type SdkChannel, type StartMode } from './resolve.js';
@@ -149,8 +149,9 @@ export function warnOnce(s: Slot, line: string): void {
 }
 
 /** Only what was set: a copy of this package without these options must compute the same signature. */
-const resultOptions = ({ refreshIntervalMs, cache }: ResultOptions): ResultOptions => ({
+const resultOptions = ({ refreshIntervalMs, stream, cache }: ResultOptions): ResultOptions => ({
   ...(refreshIntervalMs !== undefined && refreshIntervalMs !== 0 ? { refreshIntervalMs } : {}),
+  ...(stream === true ? { stream } : {}),
   ...(cache !== undefined ? { cache } : {}),
 });
 
@@ -229,6 +230,8 @@ function observeFailure(s: Slot, token: Slot['ready'], r: ResolvedStart, kind: F
 function observedTransport(s: Slot, token: Slot['ready'], r: ResolvedStart, base: Transport | undefined): Transport {
   return async (url, init) => {
     const call = base ?? (globalThis.fetch as unknown as Transport);
+    // Without a stream reads work as before, so its failures are not SP-27 failures.
+    if (url.endsWith('/v1/control-points/stream')) return call(url, init);
     let response: Awaited<ReturnType<Transport>>;
     try {
       response = await call(url, init);
@@ -255,6 +258,7 @@ function initOptions(r: ResolvedStart, options: StartOptions, s: Slot, token: Sl
     ...(r.allowedHosts !== undefined ? { allowedHosts: r.allowedHosts } : {}),
     fetch: observedTransport(s, token, r, options.fetch),
     ...resultOptions(options),
+    log: (line) => warnOnce(s, line),
   };
 }
 
@@ -304,6 +308,7 @@ export function startWith(options: StartOptions, implicit: boolean): void {
   for (const w of resolved.warnings) warnOnce(s, w);
   if (resolved.mode === 'local') s.log(localLine(resolved));
 
+  if (options.stream === true) letProcessExit('/v1/control-points/stream');
   const ready = s.ready;
   const pending = initFireweave(initOptions(resolved, options, s, ready)).then(
     (client) => {

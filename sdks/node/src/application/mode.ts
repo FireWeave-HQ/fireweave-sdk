@@ -21,6 +21,7 @@ import { FireweaveRuntime } from './runtime.js';
 import { FireweaveLocalAdapter } from '../infrastructure/adapters/local.js';
 import { FireweaveRemoteAdapter } from '../infrastructure/adapters/remote.js';
 import type { FireweaveRemoteAdapterOptions } from '../infrastructure/adapters/remote.js';
+import { openChangeStream } from '../infrastructure/adapters/stream.js';
 import { validateResultOptions, type ResultOptions } from '../domain/result-options.js';
 import { validateInitOptions } from '../domain/validation.js';
 
@@ -39,6 +40,8 @@ export interface InitFireweaveRemoteOptions extends ResultOptions {
   readonly allowedHosts?: readonly string[];
   /** Injected transport (tests). Production uses the runtime's global `fetch`. */
   readonly fetch?: FireweaveRemoteAdapterOptions['fetch'];
+  /** Sink for the one line about a change stream that is not available. Defaults to `console.warn`. */
+  readonly log?: (line: string) => void;
 }
 
 export interface InitFireweaveLocalOptions {
@@ -73,6 +76,31 @@ async function initLocal(options: InitFireweaveLocalOptions): Promise<FireweaveC
   return new FireweaveClient(runtime);
 }
 
+function followChanges(options: InitFireweaveRemoteOptions, runtime: FireweaveRuntime, cache: ResultCache): void {
+  const log = (line: string): void => {
+    try {
+      (options.log ?? console.warn)(line);
+    } catch {
+      // A faulty log sink must not end the process from the background.
+    }
+  };
+  if (!options.refreshIntervalMs) {
+    log('[fireweave] stream: true has no effect without refreshIntervalMs: each read already asks fw-server. Set refreshIntervalMs to 30000 or more.');
+    return;
+  }
+  const close = openChangeStream({
+    url: `${options.apiUrl.replace(/\/+$/, '')}/v1/control-points/stream`,
+    apiKey: options.apiKey,
+    fetch: (options.fetch ?? globalThis.fetch) as (url: string, init: RequestInit) => Promise<unknown>,
+    onChange: (keys) => cache.invalidate(keys),
+    onUnauthorized: () => cache.clear(),
+    log,
+  });
+  runtime.onStateChange((state) => {
+    if (state === 'SHUTDOWN') close();
+  });
+}
+
 async function initRemote(options: InitFireweaveRemoteOptions): Promise<FireweaveClient> {
   const { apiKey, apiUrl, allowedHosts, fetch } = options;
   const results = validateResultOptions(options);
@@ -84,14 +112,16 @@ async function initRemote(options: InitFireweaveRemoteOptions): Promise<Fireweav
     ...(allowedHosts !== undefined ? { allowedHosts } : {}),
     ...(fetch !== undefined ? { fetch } : {}),
   });
+  const cache = new ResultCache(adapter, options);
   const runtime = new FireweaveRuntime(adapter, {
     // The same host the adapter will actually call, gated through the
     // canonical allowlist (hosts.ts) before any network I/O happens.
     host: apiUrl,
     ...(allowedHosts !== undefined ? { allowedHosts } : {}),
-    results: new ResultCache(adapter, options),
+    results: cache,
   });
   await runtime.initialize();
+  if (options.stream === true) followChanges(options, runtime, cache);
   return new FireweaveClient(runtime);
 }
 

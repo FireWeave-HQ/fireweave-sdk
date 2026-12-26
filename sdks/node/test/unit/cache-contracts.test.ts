@@ -209,7 +209,7 @@ async function runCase(c: Case): Promise<void> {
 }
 
 const fixtures = readdirSync(contractsDir)
-  .filter((f) => f.endsWith('.json') && !f.endsWith('-fixture.schema.json') && !f.startsWith('stream-'))
+  .filter((f) => f.endsWith('.json') && !f.endsWith('-fixture.schema.json'))
   .sort()
   .map((f) => JSON.parse(readFileSync(join(contractsDir, f), 'utf8')) as Fixture);
 const results: Array<{ fixtureId: string; status: string; cases: Array<{ name: string; status: string }>; message: string }> = [];

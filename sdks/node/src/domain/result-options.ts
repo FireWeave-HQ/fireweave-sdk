@@ -20,6 +20,13 @@ export interface ResultOptions {
    * read after that time, or sooner with `stream`.
    */
   readonly refreshIntervalMs?: number;
+  /**
+   * Keep one connection to fw-server that announces each change, so a result
+   * is asked again about 1 second after its change. Default false. It needs a
+   * `refreshIntervalMs`. While a stream is open, a Node process can still exit
+   * by itself; on Bun and Deno it stays until `shutdown()`.
+   */
+  readonly stream?: boolean;
   /** The limits of the results in memory, which reads use when a call fails. */
   readonly cache?: ResultCacheOptions;
 }
@@ -38,7 +45,8 @@ export function validateResultOptions<T extends ResultOptions>(options: T): Vali
     if (typeof value === 'number' && value >= min && value <= max) return;
     problems.push(`${name} must be a number from ${min} to ${max}`);
   };
-  const { refreshIntervalMs, cache } = options;
+  const { refreshIntervalMs, stream, cache } = options;
+  if (stream !== undefined && typeof stream !== 'boolean') problems.push('stream must be true or false');
   if (refreshIntervalMs !== undefined && refreshIntervalMs !== 0) range('refreshIntervalMs (if not 0)', refreshIntervalMs, 30_000, DAY);
   if (cache?.maxAgeMs !== undefined) range('cache.maxAgeMs', cache.maxAgeMs, MINUTE, 30 * DAY);
   for (const [key, value] of Object.entries(cache?.maxAgeForMs ?? {})) {

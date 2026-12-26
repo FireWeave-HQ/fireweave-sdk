@@ -16,6 +16,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - `refreshInterval` (Node `refreshIntervalMs`): a server reads a result from memory for this time, 30 seconds to 24 hours. The default is 0: one call for each read, as before.
 - `controlPoints.forTarget(context)`: all control points of one target with one call. Its reads answer at once, and their values do not change.
+- `stream: true` (off by default, together with `refreshInterval`): one connection to fw-server that announces each change, so a server reads the new result about 1 second later. When fw-server has no stream for the project, the SDK writes one log line and works with `refreshInterval` alone.
 - `cache`: `maxAge`, `maxAgeFor`, `maxEntries` (10,000) and `maxBytes` (10 MB) limit the results in memory.
 
 ### Deprecated — exposures and signals: no SDK sends them any more
