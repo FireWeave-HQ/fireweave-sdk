@@ -272,6 +272,32 @@ class ResultCacheTest {
     }
 
     @Test
+    void aCallThatDiesDoesNotAskFirstAgain() throws Exception {
+        ResultCache cache = cache(REFRESH, CacheOptions.defaults());
+        for (String target : List.of("u-1", "u-2", "u-3", "u-4")) {
+            keep(cache, "a", target);
+        }
+        now.addAndGet(REFRESH.toNanos());
+        for (String target : List.of("u-1", "u-2")) {
+            Read failed = read(cache, "a", target);
+            nextCall().fail(network());
+            failed.get();
+        }
+        now.addAndGet(REFRESH.toNanos());
+        Read asks = read(cache, "a", "u-3");
+        nextCall().fail(new OutOfMemoryError("for a test"));
+        assertThrows(ExecutionException.class, asks::get);
+        now.addAndGet(REFRESH.toNanos());
+        Read onlyForItself = read(cache, "a", "u-3");
+        Call call = nextCall();
+        Read good = read(cache, "a", "u-4");
+        nextCall().value(false);
+        assertEquals(Reasons.TARGETING_MATCH, good.get().reason());
+        call.value(true);
+        onlyForItself.get();
+    }
+
+    @Test
     void aBadTargetAndAnInterruptedThreadStartNoWait() throws Exception {
         ResultCache cache = cache(REFRESH, CacheOptions.defaults());
         keep(cache, "a", "u-1");
@@ -343,7 +369,7 @@ class ResultCacheTest {
         Read dies = read(cache, "a", "u-1");
         Call call = nextCall();
         Read joined = read(cache, "a", "u-1").joined();
-        call.fail(new StackOverflowError());
+        call.fail(new OutOfMemoryError("for a test"));
         assertThrows(ExecutionException.class, dies::get);
         nextCall().value(true);
         assertTrue(joined.get().value().asBoolean());

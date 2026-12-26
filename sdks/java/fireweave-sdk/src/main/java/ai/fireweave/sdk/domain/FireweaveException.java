@@ -21,6 +21,8 @@ public class FireweaveException extends RuntimeException {
     /**
      * What came back from fw-server when a call gave no result (spec/result-cache.md section 3).
      * The result cache decides with it; the public kind stays what it always was.
+     *
+     * <p>Internal: for the SDK itself. It can change in any release.
      */
     public enum Reply {
         /** No status: a timeout, no connection, or an end before the status. It is about the server. */
@@ -80,12 +82,20 @@ public class FireweaveException extends RuntimeException {
         this.reply = reply;
     }
 
-    /** This error, as the end of a call to fw-server. */
+    /**
+     * This error, as the end of a call to fw-server.
+     *
+     * <p>Internal: for the SDK itself. It can change in any release.
+     */
     public FireweaveException withReply(Reply reply) {
         return copy(getMessage(), reply);
     }
 
-    /** This error with another message. */
+    /**
+     * This error with another message.
+     *
+     * <p>Internal: for the SDK itself. It can change in any release.
+     */
     public FireweaveException withMessage(String message) {
         return copy(message, reply);
     }
@@ -98,7 +108,11 @@ public class FireweaveException extends RuntimeException {
         return kind;
     }
 
-    /** What came back from fw-server, or null when no call was made. */
+    /**
+     * What came back from fw-server, or null when no call was made.
+     *
+     * <p>Internal: for the SDK itself. It can change in any release.
+     */
     public Reply reply() {
         return reply;
     }

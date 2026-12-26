@@ -89,7 +89,7 @@ public final class CacheOptions {
 
         /**
          * Number of results in memory: one for each target (with its attributes) and control
-         * point. Default 10,000: that is 50 users with 200 control points each.
+         * point. Default 10,000: about 50 users with 200 control points each.
          */
         public Builder maxEntries(int maxEntries) {
             this.maxEntries = maxEntries;

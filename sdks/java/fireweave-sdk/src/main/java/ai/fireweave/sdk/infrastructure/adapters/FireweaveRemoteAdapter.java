@@ -396,7 +396,7 @@ public final class FireweaveRemoteAdapter implements BackendAdapter {
     private static JsonValue parse(HttpResponse<String> response) throws FireweaveException {
         try {
             return MinimalJson.parse(response.body());
-        } catch (RuntimeException e) {
+        } catch (RuntimeException | StackOverflowError e) {
             throw new FireweaveException(ErrorKind.MalformedResponse, ErrorKind.MalformedResponse.defaultMessage(), e)
                     .withReply(Reply.BAD);
         }
@@ -674,7 +674,12 @@ public final class FireweaveRemoteAdapter implements BackendAdapter {
             if (frac) {
                 return Double.parseDouble(num);
             }
-            long l = Long.parseLong(num);
+            long l;
+            try {
+                l = Long.parseLong(num);
+            } catch (NumberFormatException e) {
+                return Double.parseDouble(num); // more than 64 bits, as 1e20 from fw-server; "" still throws
+            }
             if (l >= Integer.MIN_VALUE && l <= Integer.MAX_VALUE) {
                 return (int) l;
             }

@@ -45,6 +45,8 @@ class StartResultsTest {
     private final List<String> lines = new CopyOnWriteArrayList<>();
     private final List<String> requests = new CopyOnWriteArrayList<>();
     private volatile int status = 200;
+    /** More items of {@code decisions}. */
+    private volatile String more = "";
     private HttpServer server;
 
     @BeforeEach
@@ -56,7 +58,7 @@ class StartResultsTest {
             requests.add(body);
             String key = body.contains("fireweave-verify") ? "{\"controlPointKey\":\"fireweave-verify\",\"found\":false}"
                     : "{\"controlPointKey\":\"a\",\"value\":true,\"found\":true}";
-            byte[] answer = ("{\"decisions\":[" + key + "]}").getBytes(StandardCharsets.UTF_8);
+            byte[] answer = ("{\"decisions\":[" + key + more + "]}").getBytes(StandardCharsets.UTF_8);
             exchange.sendResponseHeaders(status, answer.length);
             exchange.getResponseBody().write(answer);
             exchange.close();
@@ -96,6 +98,31 @@ class StartResultsTest {
         assertEquals(ErrorKind.TypeMismatch, cp.getStringDetails("a", "x").error().kind());
         assertEquals(ErrorKind.TypeMismatch, cp.getObjectDetails("a", null).error().kind(), "as evaluate does");
         assertEquals(List.of("{\"targetingKey\":\"u-1\"}"), requests);
+    }
+
+    @Test
+    void aVeryDeepValueNeverThrowsAndTheLastKnownResultsStay() {
+        Fw.start(remote().build());
+        assertTrue(Fw.controlPoints().forTarget(USER).getBooleanValue("a", false));
+        more = ",{\"controlPointKey\":\"deep\",\"found\":true,\"value\":" + "[".repeat(100_000) + "]".repeat(100_000) + "}";
+        Decision d = Fw.controlPoints().forTarget(USER).getBooleanDetails("a", false);
+        assertEquals(Reasons.STALE, d.reason());
+        assertTrue(d.value().asBoolean());
+        assertEquals(ErrorKind.MalformedResponse,
+                Fw.controlPoints().getObjectDetails("deep", JsonValue.ofObject(Map.of()), USER).error().kind());
+    }
+
+    /** Each depth from "good" to "not readable": the parser, the size and the text of a value have different limits. */
+    @Test
+    void noDepthThrows() {
+        Fw.start(remote().build());
+        for (int depth = 1_000; depth < 40_000; depth += 1_500) {
+            more = ",{\"controlPointKey\":\"deep\",\"found\":true,\"value\":" + "[".repeat(depth) + "]".repeat(depth)
+                    + ",\"payload\":" + "[".repeat(depth) + "]".repeat(depth) + "}";
+            assertTrue(Fw.controlPoints().getBooleanValue("a", false, USER));
+            assertTrue(Fw.controlPoints().forTarget(USER).getBooleanValue("a", false), "depth " + depth);
+            Fw.controlPoints().getObjectValue("deep", JsonValue.ofObject(Map.of()), USER);
+        }
     }
 
     @Test

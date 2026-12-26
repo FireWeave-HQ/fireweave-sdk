@@ -138,7 +138,11 @@ public final class InitOptions {
         return cache;
     }
 
-    /** Hears each evaluate call that failed, or null. */
+    /**
+     * Hears each evaluate call that failed, or null.
+     *
+     * <p>Internal: for the SDK itself. It can change in any release.
+     */
     public Consumer<FireweaveError> onCallFailure() {
         return onCallFailure;
     }
@@ -213,6 +217,8 @@ public final class InitOptions {
         /**
          * Hears the error of each evaluate call that failed, also when the read gave the last known
          * result and so has no error itself. Runs in the thread of the read.
+         *
+         * <p>Internal: for the SDK itself. It can change in any release.
          */
         public Builder onCallFailure(Consumer<FireweaveError> v) {
             this.onCallFailure = v;

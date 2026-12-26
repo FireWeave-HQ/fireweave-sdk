@@ -307,6 +307,18 @@ final class ResultCache {
             synchronized (lock) {
                 failed(target, key, e);
             }
+        } catch (StackOverflowError e) {
+            // A value that is too deep to work with is an answer that cannot be used.
+            error = new FireweaveException(ErrorKind.MalformedResponse, ErrorKind.MalformedResponse.defaultMessage(), e)
+                    .withReply(Reply.BAD);
+            synchronized (lock) {
+                failed(target, key, error);
+            }
+        } catch (Throwable t) {
+            synchronized (lock) {
+                failed(target, key, error); // RC-15 rule 6: any end without a success
+            }
+            throw t;
         } finally {
             synchronized (lock) {
                 openCalls.remove(target + key, call);
@@ -421,6 +433,8 @@ final class ResultCache {
 
     private void keep(String target, String key, Decision decision, List<String> keys, long call) {
         String id = target + key;
+        // Before any change: the text of a very deep value can end with a StackOverflowError.
+        long size = id.length() + (keys != null ? sizeOf(keys) : sizeOf(decision));
         Entry previous = entries.get(id);
         if (call < cleared || (previous != null && previous.call > call)) {
             return;
@@ -429,7 +443,6 @@ final class ResultCache {
             entries.remove(id);
             bytes -= previous.size;
         }
-        long size = id.length() + (keys != null ? sizeOf(keys) : sizeOf(decision));
         if (size > maxBytes) {
             forget(target, key);
             return;

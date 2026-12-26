@@ -31,6 +31,8 @@ import java.util.stream.Collectors;
  *
  * <p><b>Threads:</b> everything runs on the one thread of {@code thread}; the HTTP client only
  * hands its events over. So there is no lock, and a slow log function holds back nobody.
+ *
+ * <p>Internal: for the SDK itself. It can change in any release.
  */
 public final class ChangeStream implements AutoCloseable {
 
@@ -291,7 +293,7 @@ public final class ChangeStream implements AutoCloseable {
         try {
             return FireweaveRemoteAdapter.MinimalJson.parse(data).asObject().get("keys").asArray().stream()
                     .map(JsonValue::asString).collect(Collectors.toList());
-        } catch (RuntimeException e) {
+        } catch (RuntimeException | StackOverflowError e) {
             return null;
         }
     }

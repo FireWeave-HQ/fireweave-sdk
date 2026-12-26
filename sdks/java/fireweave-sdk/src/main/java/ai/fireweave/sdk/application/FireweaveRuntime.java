@@ -193,13 +193,15 @@ public final class FireweaveRuntime implements AutoCloseable {
     /**
      * All control points of one target, with one call (spec/result-cache.md section 5). Never
      * throws: a failure is in the answers.
+     *
+     * <p>Internal: for the SDK itself. It can change in any release.
      */
     public TargetResults evaluateAll(EvaluationContext clientContext, EvaluationContext invocationContext) {
         try {
             EvaluationRequest request = new EvaluationRequest("", FlagType.OBJECT, JsonValue.ofNull(),
                     readContext(clientContext, invocationContext), EvaluationOptions.withIncludePayload(true));
             return results != null ? results.evaluateAll(request) : adapter.evaluateAll(request);
-        } catch (RuntimeException e) {
+        } catch (RuntimeException | StackOverflowError e) { // a very deep value
             return request -> {
                 throw e;
             };
@@ -209,6 +211,8 @@ public final class FireweaveRuntime implements AutoCloseable {
     /**
      * Asks fw-server now, past the results in memory, for a check of the key. Throws the error of a
      * call that failed. A refused key (401) deletes the results in memory, as in a read.
+     *
+     * <p>Internal: for the SDK itself. It can change in any release.
      */
     public Decision ask(EvaluationRequest request) throws FireweaveException {
         try {
@@ -259,7 +263,7 @@ public final class FireweaveRuntime implements AutoCloseable {
             return withDefaultFields(d, request);
         } catch (FireweaveException e) {
             return errorDecision(request.controlPointKey(), request.defaultValue(), e);
-        } catch (RuntimeException e) {
+        } catch (RuntimeException | StackOverflowError e) { // a very deep value
             return errorDecision(request.controlPointKey(), request.defaultValue(),
                     new FireweaveException(ErrorKind.Internal, ErrorKind.Internal.defaultMessage(), e));
         }

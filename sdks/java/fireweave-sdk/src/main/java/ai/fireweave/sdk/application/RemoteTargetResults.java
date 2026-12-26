@@ -9,7 +9,11 @@ import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
-/** One answer of fw-server for all control points of a target. Immutable. */
+/**
+ * One answer of fw-server for all control points of a target. Immutable.
+ *
+ * <p>Internal: for the SDK itself. It can change in any release.
+ */
 public final class RemoteTargetResults implements TargetResults {
 
     /** Stands in a kept decision where fw-server gave no value; compared by identity. */
