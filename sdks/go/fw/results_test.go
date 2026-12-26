@@ -197,3 +197,55 @@ func TestAFailedCallIsReportedAlsoWhenTheReadIsStale(t *testing.T) {
 		t.Fatalf("%d lines:\n%s", len(lines), rec.all())
 	}
 }
+
+func TestStreamBringsAChangeAndShutdownEndsIt(t *testing.T) {
+	_, log := fresh(t)
+	srv := newResultServer(t)
+	mustStart(t, srv.options(Options{Log: log, Stream: true}))
+	read := func() bool { return ControlPoints().GetBooleanValue("a", false, For("u-1")) }
+	until := func(want bool) {
+		t.Helper()
+		for deadline := time.Now().Add(5 * time.Second); read() != want; time.Sleep(time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatalf("the value is not %v", want)
+			}
+		}
+	}
+	srv.message <- ": the stream is open\n\n"
+	until(true)
+	srv.value.Store(false)
+	srv.message <- "event: change\ndata: {\"keys\":[\"a\"],\"spreadMs\":0}\n\n"
+	until(false)
+	if err := Shutdown(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-srv.ended:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the stream is open after Shutdown")
+	}
+	if k := Status().LastErrorKind; k != "" {
+		t.Fatalf("the stream set LastErrorKind %q", k)
+	}
+}
+
+func TestStreamWithAnExplicitZeroOpensNoStreamAndSaysSoOnce(t *testing.T) {
+	rec, log := fresh(t)
+	srv := newResultServer(t)
+	for range 2 {
+		mustStart(t, srv.options(Options{Log: log, Stream: true, RefreshInterval: every(0)}))
+		ControlPoints().GetBooleanValue("a", false, For("u-1"))
+		for deadline := time.Now().Add(5 * time.Second); rec.count("RefreshInterval of 0") == 0 && time.Now().Before(deadline); {
+			time.Sleep(time.Millisecond)
+		}
+		if err := Shutdown(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	time.Sleep(20 * time.Millisecond)
+	srv.mu.Lock()
+	defer srv.mu.Unlock()
+	if n := rec.count("RefreshInterval of 0"); n != 1 || srv.streams != 0 || len(srv.bodies) != 2 {
+		t.Fatalf("%d lines, %d streams, %d calls", n, srv.streams, len(srv.bodies))
+	}
+}

@@ -55,6 +55,7 @@ type Runtime struct {
 	requireTargetingKey bool
 	globalCtx           domain.EvaluationContext
 	results             *resultCache // where reads get their results; nil: the adapter
+	stopStream          func()       // ends the change stream; nil without one
 
 	mu       sync.RWMutex // guards state + fatalErr
 	initMu   sync.Mutex   // serializes Initialize
@@ -280,6 +281,9 @@ func (r *Runtime) Shutdown(ctx context.Context) error {
 	r.state = StateShutdown
 	r.mu.Unlock()
 
+	if r.stopStream != nil {
+		r.stopStream()
+	}
 	if err := r.adapter.Close(ctx); err != nil {
 		return asFireweaveError(err, domain.KindInternal)
 	}

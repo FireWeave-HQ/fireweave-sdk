@@ -3,6 +3,7 @@
 // vendor-neutral Fireweave remote protocol to fw-server:
 //
 //	POST /v1/control-points/evaluate
+//	POST /v1/control-points/stream
 //	POST /v1/targets/register
 //
 // Auth: Authorization: Bearer <apiKey> (project-api-key_…). Which backend

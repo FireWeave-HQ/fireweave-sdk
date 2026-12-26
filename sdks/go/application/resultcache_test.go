@@ -476,6 +476,32 @@ func TestManyGoroutinesLeaveTheCacheInOrder(t *testing.T) {
 	}
 }
 
+// ST-7: a stream that fw-server refuses with a 401 deletes the results.
+func TestA401OfTheStreamDeletesTheResults(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		server := &fakeServer{answers: map[string]cacheAnswer{"": {Decisions: map[string]any{"a": true}}}}
+		client, err := server.client(Options{Stream: true}, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		user := domain.NewEvaluationContext("u-1", nil)
+		read := func() domain.Decision { return client.ControlPoints().GetBooleanDetails("a", false, &user) }
+		synctest.Wait()
+		wantRead(t, read(), true, match)
+		server.mu.Lock()
+		server.answers[""] = cacheAnswer{Status: 500}
+		server.streamAnswer = cacheAnswer{Status: 401}
+		server.mu.Unlock()
+		time.Sleep(silence)
+		synctest.Wait()
+		if d := read(); d.Value != false || d.Error == nil {
+			t.Fatalf("got %+v, want the default: the key is refused", d)
+		}
+	})
+}
+
+const silence = 30 * time.Second // then the stream ends and opens again, with a random time of 0
+
 func TestForTargetWithoutTheCache(t *testing.T) {
 	user := domain.NewEvaluationContext("u-1", nil)
 	server := &fakeServer{answers: map[string]cacheAnswer{"": {Decisions: map[string]any{"a": true}}}}

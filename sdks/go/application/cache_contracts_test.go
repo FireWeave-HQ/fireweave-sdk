@@ -226,6 +226,7 @@ func (s *fakeServer) client(options Options, random float64) (*Client, error) {
 	return initRemote(options, interval, limits, seams{
 		httpClient: &http.Client{Transport: s},
 		timeout:    2 * callTime,
+		random:     func() float64 { return random },
 	})
 }
 
@@ -451,7 +452,7 @@ func TestCacheContracts(t *testing.T) {
 			t.Fatalf("%s: %v", path, err)
 		}
 		row := fixtureResult{FixtureID: fx.ID, Status: "not-applicable", Cases: []caseResult{}}
-		if fx.Compatibility["go"] == "pass" && !strings.HasPrefix(fx.ID, "stream-") { // the stream is not built yet
+		if fx.Compatibility["go"] == "pass" {
 			ran++
 			row.Status = "pass"
 			for _, c := range fx.Cases {

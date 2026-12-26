@@ -2,6 +2,8 @@ package application
 
 import (
 	"context"
+	"log"
+	"math/rand/v2"
 	"net/http"
 	"time"
 
@@ -115,7 +117,7 @@ func Init(options Options) (*Client, error) {
 	if options.Mode == domain.ModeLocal {
 		return initLocal(options)
 	}
-	return initRemote(options, interval, limits, seams{})
+	return initRemote(options, interval, limits, seams{random: rand.Float64})
 }
 
 func initLocal(options Options) (*Client, error) {
@@ -139,6 +141,7 @@ func initLocal(options Options) (*Client, error) {
 type seams struct {
 	httpClient *http.Client  // nil: the adapter's own
 	timeout    time.Duration // of an evaluate call; 0: the adapter's default
+	random     func() float64
 }
 
 func initRemote(options Options, interval time.Duration, limits CacheOptions, test seams) (*Client, error) {
@@ -154,5 +157,27 @@ func initRemote(options Options, interval time.Duration, limits CacheOptions, te
 	if err := runtime.Initialize(context.Background()); err != nil {
 		return nil, err
 	}
+	if options.Stream {
+		ctx, stop := context.WithCancel(context.Background())
+		runtime.stopStream = stop
+		go followChanges(ctx, adapter, runtime.results, options.Log, test.random)
+	}
 	return NewClient(runtime), nil
+}
+
+func followChanges(ctx context.Context, adapter *remote.Adapter, results *resultCache, logSink func(string), random func() float64) {
+	if logSink == nil {
+		logSink = func(line string) { log.Print(line) }
+	}
+	if results.refresh == 0 {
+		defer func() { _ = recover() }() // a faulty log sink must not end the process from the background
+		logSink("[fireweave] Stream has no effect with a RefreshInterval of 0, because each read already asks fw-server. Remove RefreshInterval, or set it to 30 seconds or more.")
+		return
+	}
+	adapter.FollowChanges(ctx, remote.StreamOptions{
+		OnChange:       results.changes,
+		OnUnauthorized: results.deleteAll,
+		Log:            logSink,
+		Random:         random,
+	})
 }
