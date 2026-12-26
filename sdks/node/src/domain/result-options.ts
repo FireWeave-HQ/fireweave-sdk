@@ -3,7 +3,7 @@ import { FireweaveError } from './errors.js';
 import { validateControlPointKey, type Validated } from './validation.js';
 
 export interface ResultCacheOptions {
-  /** How long a result is used after a failed call. Default 24 hours; 1 minute to 30 days, and longer than `refreshIntervalMs`. */
+  /** How long a result is used after a failed call. Default 24 hours, or two `refreshIntervalMs` if that is more; 1 minute to 30 days, and more than `refreshIntervalMs`. */
   readonly maxAgeMs?: number;
   /** Another `maxAgeMs` for single control points, by key. */
   readonly maxAgeForMs?: Readonly<Record<string, number>>;
@@ -60,8 +60,8 @@ export function validateResultOptions<T extends ResultOptions>(options: T): Vali
     range(`cache.maxAgeForMs['${key}']`, value, MINUTE, 30 * DAY);
   }
   const interval = refreshIntervalMs ?? (stream === true ? SHORTEST_REFRESH_MS : 0);
-  if (interval >= (cache?.maxAgeMs ?? DEFAULT_MAX_AGE_MS)) {
-    problems.push('refreshIntervalMs must be less than cache.maxAgeMs (24 hours if not set), or a result is too old at its first failed refresh');
+  if (cache?.maxAgeMs !== undefined && interval >= cache.maxAgeMs) {
+    problems.push('cache.maxAgeMs must be more than refreshIntervalMs, or a result is too old at its first failed refresh');
   }
   if (cache?.maxEntries !== undefined) range('cache.maxEntries', cache.maxEntries, 1, Number.MAX_SAFE_INTEGER);
   if (cache?.maxBytes !== undefined) range('cache.maxBytes', cache.maxBytes, 1, Number.MAX_SAFE_INTEGER);

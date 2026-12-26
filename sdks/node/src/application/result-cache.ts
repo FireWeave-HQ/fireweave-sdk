@@ -45,11 +45,9 @@ interface Wait {
   readonly asks?: string;
 }
 
-/** A target that has results. */
-interface Target {
-  /** Its control points in the cache. */
-  readonly keys: Set<string>;
-  /** Its own wait. It is there, also when it is over, while the last call of this target failed. */
+/** One control point whose calls fail (RC-15): a first failure, and no success since. */
+interface Outage {
+  /** The wait of all targets, after the first failure of a second target. */
   wait?: Wait;
 }
 
@@ -69,7 +67,8 @@ export class ResultCache {
   private readonly maxBytes: number;
   /** The result that was not refreshed for the longest time is first. */
   private readonly entries = new Map<string, Entry>();
-  private readonly targets = new Map<string, Target>();
+  /** The control points of each target in `entries`; the empty key is the list of `forTarget`. */
+  private readonly targets = new Map<string, Set<string>>();
   private readonly openCalls = new Map<string, OpenCall>();
   private bytes = 0;
   /** Numbers calls, stream messages and deletions in one order. */
@@ -79,16 +78,16 @@ export class ResultCache {
   private changedAll = 0;
   private changedAny = 0;
   private cleared = 0;
-  /** The wait of all targets. */
-  private wait: Wait | undefined;
-  /** A target failed for the first time, and no call succeeded since. */
-  private inDoubt = false;
+  /** By control point; the empty key is the call for all control points. Only those with an open failure. */
+  private readonly outages = new Map<string, Outage>();
+  /** By result: the wait of the one target. It stays when it is over, until a success: its last call failed. */
+  private readonly ownWaits = new Map<string, Wait>();
 
   constructor(adapter: BackendAdapter, options: ResultOptions = {}) {
     this.adapter = adapter;
     this.refreshIntervalMs = options.refreshIntervalMs ?? 0;
     this.maxAgeForMs = new Map(Object.entries(options.cache?.maxAgeForMs ?? {}));
-    this.maxAgeMs = options.cache?.maxAgeMs ?? DEFAULT_MAX_AGE_MS;
+    this.maxAgeMs = options.cache?.maxAgeMs ?? Math.max(DEFAULT_MAX_AGE_MS, 2 * this.refreshIntervalMs);
     this.maxEntries = options.cache?.maxEntries ?? DEFAULT_MAX_ENTRIES;
     this.maxBytes = options.cache?.maxBytes ?? DEFAULT_MAX_BYTES;
   }
@@ -100,7 +99,7 @@ export class ResultCache {
     const entry = this.entries.get(id);
     if (entry !== undefined) {
       if (this.isNew(entry, changed)) return JSON.parse(entry.json) as AdapterResolution;
-      const waiting = this.waiting(target);
+      const waiting = this.waiting(target, controlPointKey);
       if (waiting !== undefined) return this.lastKnown(target, controlPointKey, waiting);
     }
     try {
@@ -108,13 +107,13 @@ export class ResultCache {
         const answer = await this.adapter.resolve(controlPointKey, context, options);
         if (saysNothing(answer)) throw noResult(answer.quotaLimited);
         const result = JSON.stringify(answer);
-        this.succeeded(target);
+        this.succeeded(target, controlPointKey);
         this.keep(target, controlPointKey, result, call);
         return result;
       });
       return JSON.parse(json) as AdapterResolution;
     } catch (error) {
-      return this.lastKnown(target, controlPointKey, this.failed(target, error, options.signal));
+      return this.lastKnown(target, controlPointKey, this.failed(target, controlPointKey, error, options.signal));
     }
   }
 
@@ -125,7 +124,7 @@ export class ResultCache {
     if (list !== undefined) {
       const kept = this.isNew(list, this.changedAny) ? this.listed(target, list) : undefined;
       if (kept !== undefined) return kept;
-      const waiting = this.waiting(target);
+      const waiting = this.waiting(target, '');
       if (waiting !== undefined) return this.allLastKnown(target, waiting);
     }
     let answered: Array<[string, AdapterResolution]>;
@@ -136,7 +135,7 @@ export class ResultCache {
         const limited = !(miss instanceof FireweaveError) && miss.quotaLimited === true;
         const said = [...results].filter(([, result]) => !(result instanceof FireweaveError) && !saysNothing(result));
         if (!limited) {
-          this.succeeded(target);
+          this.succeeded(target, '');
           for (const key of this.keysOf(target)) {
             if (!results.has(key) && this.entries.get(target + key)!.call < call) this.drop(target, key);
           }
@@ -147,17 +146,17 @@ export class ResultCache {
       });
       [answered, quotaLimited] = JSON.parse(json) as [Array<[string, AdapterResolution]>, boolean];
     } catch (error) {
-      return this.allLastKnown(target, this.failed(target, error));
+      return this.allLastKnown(target, this.failed(target, '', error));
     }
     if (!quotaLimited) return { results: new Map(answered), miss: { found: false } };
-    const known = this.allLastKnown(target, this.failed(target, noResult(true)));
+    const known = this.allLastKnown(target, this.failed(target, '', noResult(true)));
     return { results: new Map([...known.results, ...answered]), miss: known.miss };
   }
 
   /** A stream message: these results, or all, are not new any more. */
   invalidate(keys?: readonly string[]): void {
     this.changedAny = ++this.counter; // fw-server is there again: this also ends each own wait
-    this.wait = undefined;
+    this.outages.clear();
     if (keys === undefined) {
       this.changedAll = this.changedAny;
       this.changed.clear();
@@ -170,8 +169,8 @@ export class ResultCache {
   clear(): void {
     this.entries.clear();
     this.targets.clear();
-    this.wait = undefined;
-    this.inDoubt = false;
+    this.outages.clear();
+    this.ownWaits.clear();
     this.bytes = 0;
     this.cleared = ++this.counter;
   }
@@ -181,21 +180,21 @@ export class ResultCache {
   }
 
   /**
-   * RC-15: the error behind the wait of all targets, or of this one. When the
-   * wait is over with no success, this read asks fw-server, and the wait starts
-   * again for the others: they do not all hang on a server that is still down.
+   * RC-15: the error behind the wait of all targets for this control point, or
+   * of this one target. When the wait is over with no success, this read asks
+   * fw-server, and the wait starts again for the others: they do not all hang
+   * on a server that is still down.
    */
-  private waiting(target: string): FireweaveError | undefined {
+  private waiting(target: string, key: string): FireweaveError | undefined {
     if (this.refreshIntervalMs === 0) return undefined;
-    const { wait } = this;
-    if (wait !== undefined && this.isActive(wait)) return wait.error;
-    const known = this.targets.get(target);
-    const own = known?.wait;
+    const outage = this.outages.get(key);
+    if (outage?.wait !== undefined && this.isActive(outage.wait)) return outage.wait.error;
+    const own = this.ownWaits.get(target + key);
     if (own !== undefined && this.isActive(own)) return own.error;
     const again = { at: performance.now(), since: ++this.counter };
     // A target that failed itself asks only for itself: it is no proof for the others.
-    if (known !== undefined && own !== undefined) known.wait = { ...own, ...again };
-    else if (wait !== undefined) this.wait = { ...wait, ...again, asks: target };
+    if (own !== undefined) this.ownWaits.set(target + key, { ...own, ...again });
+    else if (outage?.wait !== undefined) outage.wait = { ...outage.wait, ...again, asks: target };
     return undefined;
   }
 
@@ -203,11 +202,10 @@ export class ResultCache {
     return wait.since > this.changedAny && age(wait.at) < SHORTEST_REFRESH_MS;
   }
 
-  /** The target is good again, and fw-server answers. Other targets that failed go on waiting alone. */
-  private succeeded(target: string): void {
-    this.wait = undefined;
-    this.inDoubt = false;
-    delete this.targets.get(target)?.wait;
+  /** Other targets that failed go on waiting alone. */
+  private succeeded(target: string, key: string): void {
+    this.outages.delete(key);
+    this.ownWaits.delete(target + key);
   }
 
   /** RC-16: with a refresh interval, the same question at the same time is one call. */
@@ -244,9 +242,9 @@ export class ResultCache {
     if (size > this.maxBytes) return this.forget(target, key);
     this.entries.set(id, { json, at: performance.now(), call });
     this.bytes += size;
-    const known = this.targets.get(target);
-    if (known !== undefined) known.keys.add(key);
-    else this.targets.set(target, { keys: new Set([key]) });
+    const keys = this.targets.get(target);
+    if (keys !== undefined) keys.add(key);
+    else this.targets.set(target, new Set([key]));
     for (const oldest of this.entries.keys()) {
       if (this.entries.size <= this.maxEntries && this.bytes <= this.maxBytes) break;
       const end = oldest.indexOf('\n') + 1;
@@ -264,42 +262,42 @@ export class ResultCache {
   }
 
   private forget(target: string, key: string): void {
-    const known = this.targets.get(target);
-    if (known?.keys.delete(key) && known.keys.size === 0) this.targets.delete(target);
+    this.ownWaits.delete(target + key);
+    const keys = this.targets.get(target);
+    if (keys?.delete(key) && keys.size === 0) this.targets.delete(target);
   }
 
   /** The control points of a target in the cache, without its list. */
   private keysOf(target: string): string[] {
-    return [...(this.targets.get(target)?.keys ?? [])].filter((key) => key !== '');
+    return [...(this.targets.get(target) ?? [])].filter((key) => key !== '');
   }
 
   /**
    * The error of a failed call, noted for the wait. Any other error is thrown.
    *
-   * The target waits alone. When it is the second target that fails for the
-   * first time with no success in between, it is an outage and all targets
-   * wait. A target that keeps failing does not count again.
+   * The target waits alone for this control point. When it is the second target
+   * that fails for the first time with no success in between, it is an outage
+   * and all targets wait. A target that keeps failing does not count again.
    */
-  private failed(target: string, reason: unknown, signal?: AbortSignal): FireweaveError {
+  private failed(target: string, key: string, reason: unknown, signal?: AbortSignal): FireweaveError {
     const error = isFireweaveError(reason) ? reason : new FireweaveError('Internal', { cause: reason });
     if (error.kind === 'Authentication') {
       this.clear();
       throw error;
     }
-    if (NOT_A_FAILED_CALL.has(error.kind) || (error.cause as { status?: number } | undefined)?.status === 400) throw error;
-    const known = this.targets.get(target);
-    if (known === undefined || signal?.aborted === true || (known.wait !== undefined && this.isActive(known.wait))) return error;
+    const id = target + key;
+    const own = this.ownWaits.get(id);
+    const outage = this.outages.get(key);
     const wait = { at: performance.now(), since: ++this.counter, error };
-    if (this.wait !== undefined && this.isActive(this.wait)) {
-      // Calls that were on their way say nothing new. The one that asked for all does.
-      if (this.wait.asks === target) known.wait = wait;
-      return error;
-    }
-    if (known.wait === undefined) {
-      if (this.inDoubt) this.wait = wait;
-      this.inDoubt = true;
-    }
-    known.wait = wait;
+    // The read that asked for all had no success, however it ended: it must not ask first again.
+    const asked = outage?.wait?.asks === target && own === undefined && this.entries.has(id);
+    if (asked) this.ownWaits.set(id, wait);
+    if (NOT_A_FAILED_CALL.has(error.kind) || (error.cause as { status?: number } | undefined)?.status === 400) throw error;
+    if (asked || signal?.aborted === true || !this.entries.has(id) || (own !== undefined && this.isActive(own))) return error;
+    // Calls that were on their way when all began to wait say nothing new.
+    if (outage?.wait !== undefined && this.isActive(outage.wait)) return error;
+    this.outages.set(key, outage === undefined ? {} : { wait });
+    this.ownWaits.set(id, wait);
     return error;
   }
 

@@ -85,31 +85,53 @@ describe('ResultCache', () => {
     assert.equal(calls.length, 3);
   });
 
-  it('RC-15: many control points of one target that fail together are one failure', async () => {
+  it('RC-15: the state of a wait is there only while a call has no success', async () => {
+    let clock = 0;
+    mock.method(performance, 'now', () => clock);
+    const { adapter, calls } = byHand();
+    const cache = new ResultCache(adapter, { refreshIntervalMs: 30_000, cache: { maxEntries: 3 } });
+    const state = cache as unknown as { outages: Map<string, unknown>; ownWaits: Map<string, unknown> };
+    const size = () => [state.outages.size, state.ownWaits.size];
+    const read = (n: number) => cache.resolve('a', { targetingKey: `u-${n}`, attributes: {} });
+    const answer = async (reads: Array<Promise<unknown>>, end: (call: (typeof calls)[number]) => void) => {
+      for (const call of calls.splice(0)) end(call);
+      await Promise.allSettled(reads);
+    };
+    await answer([read(1), read(2), read(3)], (call) => call.resolve(found(true)));
+    clock = 30_000;
+    await answer([read(1), read(2)], (call) => call.reject(network()));
+    assert.deepEqual(size(), [1, 2]);
+    clock = 60_000;
+    const asks = read(3);
+    const [asked] = calls.splice(0);
+    await answer([read(4), read(5), read(6)], (call) => call.reject(network()));
+    assert.deepEqual(size(), [1, 2], 'targets without a result leave nothing');
+    await answer([read(4), read(5), read(6)], (call) => call.resolve(found(true)));
+    assert.deepEqual(size(), [0, 0], 'the success ends the outage; the results of u-1 to u-3 are evicted');
+    asked!.reject(network());
+    await assert.rejects(asks);
+    assert.deepEqual(size(), [0, 0], 'an evicted result of a read that asked leaves nothing');
+    mock.restoreAll();
+  });
+
+  it('RC-15: after a wait one read asks, and another read of the same result does not hang on its call', async () => {
     let clock = 0;
     mock.method(performance, 'now', () => clock);
     const { adapter, calls } = byHand();
     const cache = new ResultCache(adapter, { refreshIntervalMs: 30_000 });
-    const keys = ['a', 'b', 'c'];
-    const first = [...keys.map((key) => cache.resolve(key, user)), cache.resolve('a', { targetingKey: 'u-2', attributes: {} })];
-    for (const call of calls) call.resolve(found(true));
-    await Promise.all(first);
+    const first = cache.resolve('a', user);
+    calls[0]!.resolve(found(true));
+    await first;
     clock = 30_000;
-    const failed = keys.map((key) => cache.resolve(key, user));
-    for (const call of calls.slice(4)) call.reject(network());
-    assert.deepEqual((await Promise.all(failed)).map((r) => r.reason), ['STALE', 'STALE', 'STALE']);
-    const good = cache.resolve('a', { targetingKey: 'u-2', attributes: {} });
-    assert.equal(calls.length, 8, 'the other target does not wait');
-    calls[7]!.resolve(found(true));
-    await good;
+    const failed = cache.resolve('a', user);
+    calls[1]!.reject(network());
+    await failed;
     clock = 60_000;
-    const [asks, waits] = [cache.resolve('a', user), cache.resolve('b', user)];
-    assert.equal(calls.length, 9, 'after the wait one read asks');
-    assert.equal((await waits).reason, 'STALE');
-    calls[8]!.resolve(found(false));
-    assert.equal((await asks).value, false);
-    void cache.resolve('b', user);
-    assert.equal(calls.length, 10, 'its success ends the wait');
+    const asks = cache.resolve('a', user);
+    assert.equal((await cache.resolve('a', user)).reason, 'STALE');
+    assert.equal(calls.length, 3);
+    calls[2]!.resolve(found('new'));
+    assert.equal((await asks).value, 'new');
     mock.restoreAll();
   });
 

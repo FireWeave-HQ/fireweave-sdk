@@ -27,6 +27,7 @@ interface Answer {
   body?: JsonValue;
   quotaLimited?: true;
   silent?: true;
+  hang?: true;
   error?: string;
 }
 interface Step extends Answer {
@@ -35,6 +36,8 @@ interface Step extends Answer {
   type?: Read;
   default?: JsonValue;
   context?: { targetingKey?: string; attributes?: Record<string, JsonValue> };
+  contexts?: Array<{ targetingKey?: string }>;
+  cancel?: true;
   on?: string;
   as?: string;
   ms?: number;
@@ -68,7 +71,7 @@ class FakeServer {
   calls = 0;
   streams = 0;
   requestedKeys: string[] | undefined;
-  readonly answers = new Map<string | undefined, Answer>();
+  readonly answers = new Map<string, Answer>();
   streamAnswer: Answer = { status: 200 };
   private open: ReadableStreamDefaultController<Uint8Array> | undefined;
 
@@ -77,7 +80,11 @@ class FakeServer {
     if (url.endsWith('/stream')) return this.stream(init?.signal);
     this.calls += 1;
     this.requestedKeys = body.controlPointKeys;
-    const answer = this.answers.get(body.targetingKey) ?? this.answers.get(undefined);
+    const [only] = body.controlPointKeys ?? [];
+    const answer = this.answers.get(`target ${body.targetingKey}`) ?? this.answers.get(`key ${only}`) ?? this.answers.get('');
+    if (answer?.hang) {
+      return new Promise((_, reject) => init!.signal!.addEventListener('abort', () => reject(init!.signal!.reason)));
+    }
     if (answer?.networkError) throw new TypeError('fetch failed');
     if (answer?.html) return new Response('<html></html>');
     if (answer?.body !== undefined) return Response.json(answer.body);
@@ -162,8 +169,8 @@ async function runCase(c: Case): Promise<void> {
       };
       switch (step.do) {
         case 'answer':
-          if (step.targetingKey === undefined) server.answers.clear();
-          server.answers.set(step.targetingKey, step);
+          if (step.targetingKey === undefined && step.key === undefined) server.answers.clear();
+          server.answers.set(step.targetingKey !== undefined ? `target ${step.targetingKey}` : step.key !== undefined ? `key ${step.key}` : '', step);
           break;
         case 'stream-answer':
           server.streamAnswer = step;
@@ -186,11 +193,17 @@ async function runCase(c: Case): Promise<void> {
           break;
         case 'read':
           await repeat(async () => {
-            got.push(
-              step.on !== undefined
-                ? targets.get(step.on)!.evaluate(step.key!, step.type!, step.default!)
-                : await client!.controlPoints.evaluate(step.key!, step.type!, step.default!, step.context),
-            );
+            const once = async (context: Step['context']) => {
+              if (step.on !== undefined) return targets.get(step.on)!.evaluate(step.key!, step.type!, step.default!);
+              const cancel = step.cancel ? new AbortController() : undefined;
+              const read = client!.controlPoints.evaluate(step.key!, step.type!, step.default!, context, cancel && { signal: cancel.signal });
+              if (cancel !== undefined) {
+                await settle();
+                cancel.abort();
+              }
+              return read;
+            };
+            got.push(...(await Promise.all((step.contexts ?? [step.context]).map(once))));
           });
           break;
         default:
