@@ -16,6 +16,8 @@ Sent in remote mode — on each evaluation, or per context in the SDKs that pref
 
 **The SDK never invents attributes.** If you put PII (email, phone) into the context, it is forwarded and becomes targetable. That is the targeting feature working as designed. The canonical spec marks this explicitly (`spec/evaluation-context.schema.json` → `piiAndRedaction.contextMayContainPii: true`). If you must target on sensitive fields, prefer derived attributes (e.g. `email_domain` as used in `contracts/context/ctx-person-and-groups.json`) over raw values.
 
+With `stream: true` the SDK also keeps one connection to `POST /v1/control-points/stream`. Its request contains the FireWeave key and nothing about the target; its messages contain names of control points only.
+
 ### 1.2 Exposure events
 
 None. A read sends only the evaluate request. `sendExposure` is deprecated and does nothing.

@@ -83,6 +83,27 @@ test('when the network is back, a page whose last load failed loads at once', as
   assert.deepEqual(a(), [true, 'TARGETING_MATCH']);
 });
 
+test('the network comes back while nobody sees the page: the load waits for the person', async () => {
+  await begin({ refreshIntervalMs: MINUTE });
+  server.answer = offline;
+  await clock.advance(MINUTE);
+  setVisible(false);
+  window.dispatchEvent(new Event('online'));
+  await clock.advance(10 * MINUTE);
+  assert.equal(server.calls, 2);
+  setVisible(true);
+  await settle();
+  assert.equal(server.calls, 3);
+});
+
+test('an interval of 24 hours: the result is not too old at the first failed refresh', async () => {
+  await begin({ refreshIntervalMs: DAY });
+  server.answer = offline;
+  await clock.advance(DAY + MINUTE);
+  assert.equal(server.calls, 2);
+  assert.deepEqual(a(), [true, 'STALE']);
+});
+
 test('without an option nothing but a load of 3.1 calls fw-server', async () => {
   await begin();
   server.answer = offline;

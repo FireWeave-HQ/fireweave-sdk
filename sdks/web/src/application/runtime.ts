@@ -127,7 +127,6 @@ function mergeAnswer(answer: PrefetchResult, only: readonly string[] | undefined
     results.set(key, only !== undefined && !only.includes(key) ? result : { ...result, kept: true });
   }
   for (const [key, resolution] of answer) {
-    if (only !== undefined && !only.includes(key)) continue;
     if (resolution.found === false && resolution.quotaLimited === true && results.has(key)) continue;
     results.set(key, { resolution, at });
   }

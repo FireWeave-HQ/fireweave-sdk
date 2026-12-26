@@ -127,13 +127,13 @@ const fixtures = readdirSync(contractsDir)
 const results: Array<{ fixtureId: string; status: string; cases: Array<{ name: string; status: string }>; message: string }> = [];
 
 test('contracts/cache has fixtures for this SDK', () => {
-  assert.ok(fixtures.filter((fx) => fx.compatibility[LANG] === 'pass').length >= 8);
+  assert.ok(fixtures.filter((fx) => fx.compatibility[LANG] === 'pass').length >= 11);
 });
 
 for (const fx of fixtures) {
   const row = { fixtureId: fx.id, status: 'not-applicable', cases: [] as Array<{ name: string; status: string }>, message: '' };
   results.push(row);
-  if (fx.compatibility[LANG] !== 'pass' || fx.id.startsWith('client-stream')) continue;
+  if (fx.compatibility[LANG] !== 'pass') continue;
   row.status = 'pass';
   for (const c of fx.cases) {
     test(`contracts/cache ${fx.id}: ${c.name}`, async () => {

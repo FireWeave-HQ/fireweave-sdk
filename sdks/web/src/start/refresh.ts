@@ -1,9 +1,9 @@
 /**
  * The options about results (spec/result-cache.md section 2), and the loads
- * that they start: at a timer, when the page is visible again, and when the
- * network is back (section 7). Without these options a page loads as in 3.1.
+ * that they start: at a timer, when the page is visible again, when the network
+ * is back (section 7), and after a message of the stream (section 8). Without these options a page loads as in 3.1.
  */
-import type { FireweaveWebRuntime } from '../index.js';
+import type { ChangeStream, ChangeStreamOptions, FireweaveWebRuntime } from '../index.js';
 
 export interface ResultCacheOptions {
   /** How long a result is used after a failed load. Default 24 hours, or two `refreshIntervalMs` if that is more; 1 minute to 30 days, and more than `refreshIntervalMs`. */
@@ -17,15 +17,23 @@ export interface ResultCacheOptions {
 export interface ResultOptions {
   /**
    * Load all control points again at this interval, while a person can see the
-   * page: 30 seconds to 24 hours. Default 0: no timer.
+   * page: 30 seconds to 24 hours. Default 0: no timer (5 minutes with `stream`).
    */
   readonly refreshIntervalMs?: number;
+  /**
+   * Keep one connection to fw-server that announces each change, while a person
+   * can see the page, and load the changed control points. Default false. It
+   * also sets `refreshIntervalMs` to 5 minutes, if you do not, for a message
+   * that got lost.
+   */
+  readonly stream?: boolean;
   /** How long last known results are used when a load fails, and how much is stored. */
   readonly cache?: ResultCacheOptions;
 }
 
 export interface ResolvedResults {
   readonly refreshIntervalMs: number;
+  readonly stream: boolean;
   readonly maxAgeMs: number;
   readonly maxAgeForMs: ReadonlyMap<string, number>;
   readonly maxBytes: number;
@@ -44,9 +52,11 @@ export function resolveResults(options: ResultOptions): ResolvedResults {
     problems.push(`${name} must be a number from ${min} to ${max}`);
     return undefined;
   };
+  const stream = options.stream === true;
+  if (options.stream !== undefined && typeof options.stream !== 'boolean') problems.push('stream must be true or false');
   const cache = options.cache ?? {};
   const refreshIntervalMs =
-    options.refreshIntervalMs === 0 ? 0 : (within('refreshIntervalMs (if not 0)', options.refreshIntervalMs, MINUTE / 2, DAY) ?? 0);
+    options.refreshIntervalMs === 0 ? 0 : (within('refreshIntervalMs (if not 0)', options.refreshIntervalMs, MINUTE / 2, DAY) ?? (stream ? 5 * MINUTE : 0));
   let maxAgeMs = within('cache.maxAgeMs', cache.maxAgeMs, MINUTE, 30 * DAY);
   if (maxAgeMs !== undefined && maxAgeMs <= refreshIntervalMs) {
     problems.push('cache.maxAgeMs must be more than refreshIntervalMs, or a result is too old at its first failed refresh');
@@ -59,6 +69,7 @@ export function resolveResults(options: ResultOptions): ResolvedResults {
   }
   return {
     refreshIntervalMs,
+    stream,
     maxAgeMs: maxAgeMs ?? Math.max(DAY, 2 * refreshIntervalMs),
     maxAgeForMs,
     maxBytes: within('cache.maxBytes', cache.maxBytes, 1, Number.MAX_SAFE_INTEGER) ?? 1_000_000,
@@ -68,37 +79,71 @@ export function resolveResults(options: ResultOptions): ResolvedResults {
 
 export interface KeepFreshOptions {
   readonly runtime: FireweaveWebRuntime;
+  /** 0: no timer. */
   readonly refreshIntervalMs: number;
+  readonly openStream?: ((handlers: Pick<ChangeStreamOptions, 'onOpen' | 'onChange'>) => ChangeStream) | undefined;
   /** Runs a load after the identity changes that are under way. */
   readonly serialized: <T>(task: () => Promise<T>) => Promise<T>;
 }
 
 /** Starts after the first load. Returns the function that ends it. */
-export function keepFresh({ runtime, refreshIntervalMs, serialized }: KeepFreshOptions): () => void {
+export function keepFresh({ runtime, refreshIntervalMs, openStream, serialized }: KeepFreshOptions): () => void {
   const isVisible = (): boolean => document.visibilityState !== 'hidden';
   let visible = isVisible();
-  let stopped = false;
   let failed = runtime.getState() !== 'READY';
   let timer: ReturnType<typeof setTimeout> | undefined;
+  /** Loads that wait or run. */
+  let loads = 0;
+  /** What the messages of the stream named, until its load starts. */
+  let named: Set<string> | 'all' | undefined;
+  let spread: ReturnType<typeof setTimeout> | undefined;
+  let isFirstOpening = true;
 
-  const load = (): void => {
+  const forgetMessages = (): void => {
+    clearTimeout(spread);
+    named = undefined;
+  };
+  const load = (controlPointKeys?: readonly string[]): void => {
+    forgetMessages();
+    loads += 1;
     serialized(async () => {
-      if (!stopped && visible) await runtime.refresh({ quiet: true });
-    }).catch(() => undefined);
+      if (visible) await runtime.refresh({ quiet: true, ...(controlPointKeys !== undefined ? { controlPointKeys } : {}) });
+    })
+      .catch(() => undefined)
+      .finally(() => (loads -= 1));
   };
   const restartTimer = (): void => {
     clearTimeout(timer);
-    if (visible) timer = setTimeout(load, refreshIntervalMs);
+    if (refreshIntervalMs > 0) timer = setTimeout(() => load(), refreshIntervalMs);
   };
   const stopLoads = runtime.onLoad(({ ok }) => {
     failed = !ok;
     restartTimer();
   });
+  const stream = openStream?.({
+    onOpen() {
+      // The first opening loads nothing after a good load, or while the load of a page that is visible again runs (ST-4).
+      if (!isFirstOpening || (failed && loads === 0)) load();
+      isFirstOpening = false;
+    },
+    onChange(keys, spreadMs) {
+      if (keys?.length === 0) return;
+      const isWaiting = named !== undefined;
+      named = keys === undefined || named === 'all' ? 'all' : new Set([...(named ?? []), ...keys]);
+      if (!isWaiting) spread = setTimeout(() => load(named === 'all' ? undefined : [...(named ?? [])]), Math.random() * spreadMs);
+    },
+  });
   const onVisibility = (): void => {
     if (isVisible() === visible) return;
     visible = !visible;
-    if (visible) load();
-    else clearTimeout(timer);
+    if (visible) {
+      load();
+      isFirstOpening = true;
+      stream?.open();
+    } else {
+      clearTimeout(timer);
+      stream?.close();
+    }
   };
   const onOnline = (): void => {
     if (failed) load();
@@ -106,10 +151,12 @@ export function keepFresh({ runtime, refreshIntervalMs, serialized }: KeepFreshO
   document.addEventListener('visibilitychange', onVisibility);
   window.addEventListener('online', onOnline);
   restartTimer();
+  if (visible) stream?.open();
 
   return () => {
-    stopped = true;
     clearTimeout(timer);
+    forgetMessages();
+    stream?.close();
     stopLoads();
     document.removeEventListener('visibilitychange', onVisibility);
     window.removeEventListener('online', onOnline);

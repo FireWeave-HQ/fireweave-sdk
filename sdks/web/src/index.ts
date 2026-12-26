@@ -78,6 +78,10 @@ export type {
 export { FireweaveRemoteWebAdapter } from './infrastructure/adapters/remote.js';
 export type { FireweaveRemoteWebAdapterOptions, FireweaveFetchLike } from './infrastructure/adapters/remote.js';
 
+/** @internal For the start profile. */
+export { changeStream } from './infrastructure/adapters/stream.js';
+export type { ChangeStream, ChangeStreamOptions } from './infrastructure/adapters/stream.js';
+
 export { InMemoryWebAdapter } from './infrastructure/adapters/inmemory.js';
 export type { InMemoryWebAdapterOptions, InMemoryFlagDefinition, InMemoryFault } from './infrastructure/adapters/inmemory.js';
 

@@ -9,7 +9,7 @@
  * FAILED and `problem`, and every read serves its default. The build helpers
  * (`/vite`, `/define`) are where a bad configuration fails loudly.
  */
-import { FireweaveError, initFireweave, type FireweaveWebClient, type LifecycleState } from '../index.js';
+import { FireweaveError, changeStream, initFireweave, type FireweaveWebClient, type LifecycleState } from '../index.js';
 import { SDK_CHANNEL, SDK_VERSION } from './build-info.js';
 import { normalizeControlPoints, toLocalControlPoints, type ControlPointMap } from './control-points.js';
 import {
@@ -212,7 +212,7 @@ function stableJson(value: unknown): string {
   return JSON.stringify(value ?? null);
 }
 
-function fingerprintOf(config: PolicyConfig, controlPoints: ControlPointMap, deviceId: string | undefined, results: ResultOptions): string {
+function fingerprintOf(config: PolicyConfig, controlPoints: ControlPointMap, deviceId: string | undefined, results: object): string {
   return stableJson({
     mode: config.mode,
     url: config.url,
@@ -222,7 +222,7 @@ function fingerprintOf(config: PolicyConfig, controlPoints: ControlPointMap, dev
     // Local values only matter in local mode.
     controlPoints: config.mode === 'local' ? toLocalControlPoints(controlPoints) : undefined,
     // Only when set, so a 3.1 copy of this package and this one agree on the same start().
-    ...(config.mode === 'remote' ? { refreshIntervalMs: results.refreshIntervalMs || undefined, cache: results.cache } : {}),
+    ...(config.mode === 'remote' ? results : {}),
   });
 }
 
@@ -348,7 +348,12 @@ export function start(options: StartOptions = {}): Promise<void> {
   if (policy.config.mode === 'remote' && !hasDom()) return Promise.resolve();
 
   const config = absolutize(policy.config);
-  const fingerprint = fingerprintOf(config, controlPoints, options.deviceId, options);
+  const results = resolveResults(options);
+  const fingerprint = fingerprintOf(config, controlPoints, options.deviceId, {
+    refreshIntervalMs: results.refreshIntervalMs > 0 || results.stream ? results.refreshIntervalMs : undefined,
+    stream: results.stream || undefined,
+    cache: options.cache,
+  });
   if (isActive(s.state)) {
     if (fingerprint !== s.fingerprint) {
       errorOnce(s, '[fireweave] start() was already called with a different configuration; keeping the first one. Call start() once, from src/fireweave/start.ts.');
@@ -367,7 +372,6 @@ export function start(options: StartOptions = {}): Promise<void> {
   s.appDeviceId = options.deviceId !== undefined;
   s.chain = Promise.resolve();
   for (const w of policy.warnings) warnOnce(s, w);
-  const results = resolveResults(options);
   if (results.problems.length > 0) warnOnce(s, `[fireweave] ${results.problems.join('; ')}. The default applies.`);
 
   // Local mode stores nothing and registers nothing: the id lives for this page only.
@@ -423,8 +427,26 @@ export function start(options: StartOptions = {}): Promise<void> {
           if (s.generation === generation && changed.length > 0) notify(s.changeListeners ?? [], changed);
         }),
       ];
-      if (config.mode === 'remote' && results.refreshIntervalMs > 0) {
-        detach.push(keepFresh({ runtime, refreshIntervalMs: results.refreshIntervalMs, serialized }));
+      if (config.mode === 'remote' && (results.refreshIntervalMs > 0 || results.stream)) {
+        detach.push(
+          keepFresh({
+            runtime,
+            refreshIntervalMs: results.refreshIntervalMs,
+            serialized,
+            // The transport of the app, not the observed one: a failure of the stream is not a problem of this page.
+            openStream:
+              results.stream && base !== undefined
+                ? (handlers) =>
+                    changeStream({
+                      url: `${config.url}/v1/control-points/stream`,
+                      apiKey: config.key as string,
+                      fetch: base,
+                      ...handlers,
+                      onUnavailable: (why) => noStream(s, why),
+                    })
+                : undefined,
+          }),
+        );
       }
       s.detachRuntime = () => detach.forEach((stop) => stop());
       setState(s, fromLifecycle(client.runtime.getState()));
@@ -438,6 +460,18 @@ export function start(options: StartOptions = {}): Promise<void> {
     },
   );
   return s.ready;
+}
+
+/** ST-8: one line for the life of the page, whatever the reasons are. */
+function noStream(s: Slot, why: string): void {
+  const once = 'no change stream';
+  if (s.warned.has(once)) return;
+  s.warned.add(once);
+  try {
+    s.log(`[fireweave] No change stream from fw-server (${why}). Control points still work: new results come after refreshIntervalMs.`);
+  } catch {
+    // a log function's bug must not end the stream
+  }
 }
 
 export function currentStatus(): FireweaveWebStatus {
