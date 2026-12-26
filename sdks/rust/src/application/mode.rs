@@ -23,7 +23,7 @@
 //! (`tests/architecture_guard.rs`).
 
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 use std::time::Instant;
 
 use crate::domain::errors::FireweaveError;
@@ -32,10 +32,11 @@ use crate::domain::result_options::ResultOptions;
 use crate::domain::validation::validate_init_options;
 use crate::infrastructure::adapters::local::{FireweaveLocalAdapter, LogSink};
 use crate::infrastructure::adapters::remote::{FireweaveRemoteAdapter, RemoteAdapterConfig};
+use crate::infrastructure::adapters::stream::{ChangeStream, Listener};
 use crate::infrastructure::hosts::assert_host_allowed;
 
 use super::client::FireweaveClient;
-use super::result_cache::ResultCache;
+use super::result_cache::{Now, ResultCache};
 use super::runtime::{FireweaveRuntime, RuntimeConfig};
 
 /// Options for [`init_fireweave`], mirroring node's
@@ -131,9 +132,13 @@ fn init_local(options: InitOptions) -> Result<FireweaveClient, FireweaveError> {
     Ok(FireweaveClient::new(runtime))
 }
 
-fn init_remote(
+/// `now` and `open_stream` are the seams for the shared fixtures
+/// (`tests/unit/cache_contracts.rs`).
+pub(crate) fn init_remote(
     options: InitOptions,
     results: ResultOptions,
+    now: Now,
+    open_stream: impl FnOnce(&FireweaveRemoteAdapter, Listener) -> ChangeStream,
 ) -> Result<FireweaveClient, FireweaveError> {
     let api_key = options.api_key.unwrap_or_default();
     let api_url = options.api_url.unwrap_or_default();
@@ -148,24 +153,47 @@ fn init_remote(
     // bypasses `init_fireweave` entirely.
     assert_host_allowed(&api_url, options.allowed_hosts.as_deref(), true)?;
 
+    let log = options
+        .log
+        .unwrap_or_else(|| Box::new(|line: &str| eprintln!("{line}")));
+    let useless_stream = results.useless_stream();
+    let stream = results.stream && useless_stream.is_none();
+    if let Some(line) = useless_stream {
+        log(line);
+    }
     let adapter = Arc::new(FireweaveRemoteAdapter::new(RemoteAdapterConfig {
         api_url,
         api_key,
         allowed_hosts: options.allowed_hosts,
         request_timeout_ms: options.request_timeout_ms.unwrap_or(3000),
     }));
-    let results = Arc::new(ResultCache::new(
-        adapter.clone(),
-        results.limits()?,
-        Arc::new(Instant::now),
-    ));
+    let results = Arc::new(ResultCache::new(adapter.clone(), results.limits()?, now));
     let runtime = Arc::new(FireweaveRuntime::with_results(
         adapter.clone(),
         RuntimeConfig::default(),
         Some(results.clone()),
     ));
     runtime.initialize()?;
+    if stream {
+        adapter.keep_stream(open_stream(&adapter, results_listener(&results, log)));
+    }
     Ok(FireweaveClient::new(runtime))
+}
+
+/// Connects the change stream to the results. The stream holds them weakly:
+/// a client that is dropped without a shutdown also ends its stream.
+fn results_listener(results: &Arc<ResultCache>, log: LogSink) -> Listener {
+    let (changed, refused) = (Arc::downgrade(results), Arc::downgrade(results));
+    let with = |results: &Weak<ResultCache>, f: &dyn Fn(&ResultCache)| {
+        if let Some(results) = results.upgrade() {
+            f(&results);
+        }
+    };
+    Listener {
+        on_change: Box::new(move |keys| with(&changed, &|r| r.invalidate(keys.clone()))),
+        on_unauthorized: Box::new(move || with(&refused, &ResultCache::clear)),
+        log,
+    }
 }
 
 /// Builds the adapter matching `options.mode` and brings a
@@ -225,6 +253,11 @@ pub fn init_fireweave_with(
         .expect("validate_init_options already rejected a None mode")
     {
         Mode::Local => init_local(options),
-        Mode::Remote => init_remote(options, results),
+        Mode::Remote => init_remote(
+            options,
+            results,
+            Arc::new(Instant::now),
+            FireweaveRemoteAdapter::open_stream,
+        ),
     }
 }

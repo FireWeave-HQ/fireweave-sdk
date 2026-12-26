@@ -265,7 +265,6 @@ impl ResultCache {
     }
 
     /// A stream message: these results, or all, are not new any more.
-    #[cfg_attr(not(test), allow(dead_code))] // the stream calls it
     pub(crate) fn invalidate(&self, keys: Option<Vec<String>>) {
         let mut st = self.lock();
         let number = st.next();
@@ -282,7 +281,6 @@ impl ResultCache {
 
     /// RC-12: after a 401 no result may stay, also not one that is still on
     /// its way.
-    #[cfg_attr(not(test), allow(dead_code))] // the stream calls it
     pub(crate) fn clear(&self) {
         self.lock().clear();
     }

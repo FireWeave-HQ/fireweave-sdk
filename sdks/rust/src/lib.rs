@@ -90,3 +90,9 @@ pub use domain::validation::{
 pub use domain::errors::{
     redact_secrets, ErrorKind, FireweaveError, CONTROL_POINT_METADATA_ERROR_KIND_KEY,
 };
+
+/// The shared fixtures of `contracts/cache/`: they need the crate-private
+/// clock and stream, and files, which only `tests/` reads.
+#[cfg(test)]
+#[path = "../tests/unit/cache_contracts.rs"]
+mod cache_contracts;

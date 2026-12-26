@@ -20,6 +20,8 @@ use crate::domain::errors::{ErrorKind, FireweaveError};
 use crate::domain::types::JsonValue;
 use crate::infrastructure::hosts::{assert_host_allowed, extract_hostname};
 
+use super::stream::{ChangeStream, HttpHost, Listener};
+
 const EVALUATE_PATH: &str = "/v1/control-points/evaluate";
 const REGISTER_TARGET_PATH: &str = "/v1/targets/register";
 
@@ -70,6 +72,8 @@ pub struct FireweaveRemoteAdapter {
     ready: AtomicBool,
     closed: AtomicBool,
     agent: Mutex<Option<ureq::Agent>>,
+    /// Closed with the adapter.
+    stream: Mutex<Option<ChangeStream>>,
 }
 
 impl FireweaveRemoteAdapter {
@@ -82,11 +86,24 @@ impl FireweaveRemoteAdapter {
             ready: AtomicBool::new(false),
             closed: AtomicBool::new(false),
             agent: Mutex::new(None),
+            stream: Mutex::new(None),
         }
     }
 
     pub fn is_closed(&self) -> bool {
         self.closed.load(Ordering::SeqCst)
+    }
+
+    /// Opens the change stream on this adapter's endpoint.
+    pub(crate) fn open_stream(&self, listener: Listener) -> ChangeStream {
+        let url = self.api_url.lock().expect("api_url lock poisoned").clone();
+        let api_key = self.api_key.lock().expect("api_key lock poisoned").clone();
+        ChangeStream::open(HttpHost::new(&url, &api_key), listener)
+    }
+
+    /// Keeps `stream` until the shutdown.
+    pub(crate) fn keep_stream(&self, stream: ChangeStream) {
+        *self.stream.lock().expect("stream lock poisoned") = Some(stream);
     }
 
     fn request(&self, path: &str, body: &JsonValue) -> Result<JsonValue, CallError> {
@@ -339,6 +356,8 @@ impl BackendAdapter for FireweaveRemoteAdapter {
     fn shutdown(&self, _timeout_ms: u64) {
         self.closed.store(true, Ordering::SeqCst);
         self.ready.store(false, Ordering::SeqCst);
+        // Dropping it ends it.
+        self.stream.lock().expect("stream lock poisoned").take();
     }
 
     /// Never returns `Err` for transport failures: registration sits in

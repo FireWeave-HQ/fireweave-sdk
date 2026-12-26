@@ -197,4 +197,12 @@ impl ResultOptions {
             },
         })
     }
+
+    /// ST-10: with an explicit zero there is no result to refresh. The line
+    /// to log instead of a stream.
+    pub(crate) fn useless_stream(&self) -> Option<&'static str> {
+        (self.stream && self.refresh_interval == Some(Duration::ZERO)).then_some(
+            "[fireweave] stream has no effect with a refresh_interval of zero, because each read already asks fw-server. Remove refresh_interval, or set it to 30 seconds or more.",
+        )
+    }
 }

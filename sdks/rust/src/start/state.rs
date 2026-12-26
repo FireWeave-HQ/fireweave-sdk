@@ -234,7 +234,7 @@ impl Singleton {
         };
         let resolved = resolve(&options, &*lookup, &build)
             .and_then(|r| results.with_defaults().map(|results| (r, results)));
-        let (r, results) = match resolved {
+        let (r, mut results) = match resolved {
             Ok(resolved) => resolved,
             Err(err) => {
                 if self.state == StartState::Ready {
@@ -299,6 +299,13 @@ impl Singleton {
             }
         }
 
+        if r.mode == Mode::Remote {
+            // The core would log this line now, while the singleton is locked.
+            if let Some(line) = results.useless_stream() {
+                self.warn_once(&mut lines, line.to_string());
+                results.stream = false;
+            }
+        }
         let client = match init_fireweave_with(init_options(&r), results) {
             Ok(client) => client,
             Err(err) => {
@@ -365,6 +372,18 @@ fn route_line(line: &str) {
     emit(log, vec![line.to_string()]);
 }
 
+/// The core's line about a change stream that is not available, once for the
+/// life of the process.
+fn warn_line_once(line: &str) {
+    let mut lines = Vec::new();
+    let log = {
+        let mut st = lock();
+        st.warn_once(&mut lines, line.to_string());
+        st.log.clone()
+    };
+    emit(log, lines);
+}
+
 /// A read of a `for_target` result notes a missing local control point, as
 /// each other read does.
 fn note_local_key(control_point_key: &str) {
@@ -404,7 +423,8 @@ fn init_options(r: &Resolved) -> InitOptions {
             let options = InitOptions::remote(
                 r.key.clone().unwrap_or_default(),
                 r.url.clone().unwrap_or_default(),
-            );
+            )
+            .with_log(warn_line_once);
             match &r.allowed_hosts {
                 Some(hosts) => options.with_allowed_hosts(hosts.clone()),
                 None => options,
