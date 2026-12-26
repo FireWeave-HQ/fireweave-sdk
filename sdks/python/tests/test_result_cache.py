@@ -661,6 +661,30 @@ class TestStart:
         assert fw.status().last_error_kind == "Authorization"
         assert len(self.lines) == 1 and "the last known results, or their defaults" in self.lines[0]
 
+    @pytest.mark.parametrize("for_target", [False, True])
+    def test_a_log_function_that_uses_fw_does_not_wait_for_the_call_that_failed(self, for_target):
+        kinds, waits = [], []
+
+        def read():
+            cp = fw.control_points.for_target(USER) if for_target else None
+            decision = cp.get_boolean_details("a", False) if cp else fw.control_points.get_boolean_details("a", False, USER)
+            kinds.append(decision.error_kind)
+
+        def log(line):
+            other = threading.Thread(target=read, daemon=True)
+            other.start()
+            other.join(2)
+            waits.append(other.is_alive())
+            read()
+            fw.shutdown()
+
+        start(key=KEY, url=URL, env={}, log=log, transport=answering(lambda body: 503), refresh_interval=HALF_MINUTE)
+        reader = threading.Thread(target=read, daemon=True)
+        reader.start()
+        reader.join(5)
+        assert waits == [False] and not reader.is_alive() and kinds == [ErrorKind.BACKEND_UNAVAILABLE] * 3
+        assert fw.status().state == "shutdown"
+
 
 def test_for_target_of_a_runtime_without_a_cache():
     class OnlyResolve:
