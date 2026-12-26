@@ -36,6 +36,7 @@ import type {
   RegisterTargetOptions,
   RegisterTargetResult,
   ResolveOptions,
+  TargetResults,
 } from '../../application/ports.js';
 import type { TargetKind } from '../../domain/target.js';
 import type { CanonicalContext } from '../../domain/types.js';
@@ -116,6 +117,12 @@ export class FireweaveLocalAdapter implements BackendAdapter {
       reason: 'STATIC',
       flagType: 'boolean',
     };
+  }
+
+  async resolveAll(context: CanonicalContext): Promise<TargetResults> {
+    const keys = Object.keys(this.devFlags);
+    const results = await Promise.all(keys.map(async (key) => [key, await this.resolve(key, context)] as const));
+    return { results: new Map(results), miss: { found: false, reason: 'DEFAULT' } };
   }
 
   /**

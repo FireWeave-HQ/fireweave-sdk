@@ -5,6 +5,7 @@
  */
 import {
   FireweaveError,
+  TargetControlPoints,
   type ContextInput,
   type ControlPointsApi,
   type Decision,
@@ -17,9 +18,10 @@ import {
 } from '../index.js';
 import { currentStatus, ensureClient, instanceKeyFor, shutdownSlot, slot, warnOnce, type FireweaveStatus } from './state.js';
 
-/** The same nine read methods as the core client's controlPoints. */
+/** The same nine read methods as the core client's controlPoints, and forTarget. */
 export type ControlPoints = Pick<
   ControlPointsApi,
+  | 'forTarget'
   | 'evaluate'
   | 'getBooleanValue'
   | 'getStringValue'
@@ -55,8 +57,7 @@ export interface FireweaveStart {
 const startFailure = (): FireweaveError =>
   slot().error ?? new FireweaveError('Configuration', { message: '[fireweave] FireWeave was not started.' });
 
-const errorDecision = (controlPointKey: string, defaultValue: JsonValue): Decision => {
-  const err = startFailure();
+const errorDecision = (controlPointKey: string, defaultValue: JsonValue, err = startFailure()): Decision => {
   return {
     controlPointKey,
     value: defaultValue,
@@ -87,6 +88,19 @@ async function read<T>(controlPointKey: string, fallback: () => T, run: (client:
 }
 
 const controlPoints: ControlPoints = {
+  async forTarget(context: ContextInput): Promise<TargetControlPoints> {
+    const client = await ensureClient();
+    // An older copy of this package can own the client: it has no forTarget.
+    if (client?.controlPoints.forTarget === undefined) {
+      const err = client === undefined ? startFailure() : new FireweaveError('UnsupportedCapability');
+      return new TargetControlPoints((controlPointKey, _type, defaultValue) => errorDecision(controlPointKey, defaultValue, err));
+    }
+    const target = await client.controlPoints.forTarget(context);
+    return new TargetControlPoints((controlPointKey, expectedType, defaultValue, options) => {
+      noteLocalKey(controlPointKey);
+      return target.evaluate(controlPointKey, expectedType, defaultValue, options);
+    });
+  },
   evaluate: (controlPointKey: string, expectedType: ExpectedFlagType, defaultValue: JsonValue, context?: ContextInput, options?: EvaluateOptions) =>
     read(controlPointKey, () => errorDecision(controlPointKey, defaultValue), (c) => c.controlPoints.evaluate(controlPointKey, expectedType, defaultValue, context, options)),
   getBooleanValue: (controlPointKey: string, defaultValue: boolean, context?: ContextInput) =>

@@ -5,7 +5,7 @@
  * Deliberately NO bucketing / percentage logic.
  */
 import { FireweaveError, type FireweaveErrorKind } from '../../domain/errors.js';
-import type { AdapterResolution, AdapterRuntimeFeatures, BackendAdapter, ResolveOptions } from '../../application/ports.js';
+import type { AdapterResolution, AdapterRuntimeFeatures, BackendAdapter, ResolveOptions, TargetResults } from '../../application/ports.js';
 import type { CanonicalContext, DecisionReason, Exposure, JsonValue, Signal } from '../../domain/types.js';
 
 export interface InMemoryFlagDefinition {
@@ -121,6 +121,13 @@ export class InMemoryAdapter implements BackendAdapter {
     if (def.payload !== undefined) resolution.payload = def.payload;
     if (def.fromCache === true) resolution.fromCache = true;
     return resolution;
+  }
+
+  async resolveAll(context: CanonicalContext): Promise<TargetResults> {
+    const keys = [...this.flags.keys()];
+    if (keys.length === 0) await this.resolve('', context); // a fault also counts without control points
+    const results = await Promise.all(keys.map(async (key) => [key, await this.resolve(key, context)] as const));
+    return { results: new Map(results), miss: { found: false } };
   }
 
   private matches(def: InMemoryFlagDefinition, context: CanonicalContext): boolean {

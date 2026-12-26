@@ -26,6 +26,7 @@ import type {
   BackendAdapter,
   RegisterTargetOptions,
   RegisterTargetResult,
+  TargetResults,
 } from './ports.js';
 import type {
   CanonicalContext,
@@ -59,6 +60,8 @@ export interface FireweaveRuntimeConfig {
   reservedAttributeKeys?: readonly string[];
   /** Shutdown flush deadline (ms). Default DEFAULT_SHUTDOWN_TIMEOUT_MS. */
   shutdownTimeoutMs?: number;
+  /** Where reads get their results. Default: the adapter. `initFireweave` puts its result cache here. */
+  results?: Pick<BackendAdapter, 'resolve' | 'resolveAll'>;
 }
 
 /** Default bound on shutdown/flush (matches capabilities.get()). */
@@ -94,6 +97,30 @@ export function stableStringify(value: JsonValue): string {
   const keys = Object.keys(value).sort();
   return `{${keys.map((k) => `${JSON.stringify(k)}:${stableStringify(value[k] as JsonValue)}`).join(',')}}`;
 }
+
+/** Steps 1 and 2 of the validation: the key, then the default against the type. */
+function invalidRead(controlPointKey: string, expectedType: ExpectedFlagType, defaultValue: JsonValue): FireweaveError | undefined {
+  const keyResult = validateControlPointKey(controlPointKey);
+  if (!keyResult.ok) return keyResult.error;
+  const defaultResult = validateDefaultValue(expectedType, defaultValue);
+  return defaultResult.ok ? undefined : defaultResult.error;
+}
+
+/**
+ * H-2: non-Fireweave (vendor/internal) exception text never reaches the
+ * outward errorMessage — the fixed taxonomy message is used and the original
+ * error is preserved on `cause` only.
+ */
+const asFireweaveError = (err: unknown): FireweaveError =>
+  isFireweaveError(err) ? err : new FireweaveError('Internal', { cause: err });
+
+/** Reads one control point of a target that is already there. Never throws. */
+export type TargetReader = (
+  controlPointKey: string,
+  expectedType: ExpectedFlagType,
+  defaultValue: JsonValue,
+  options?: EvaluateOptions,
+) => Decision;
 
 export class FireweaveRuntime {
   readonly adapter: BackendAdapter;
@@ -236,39 +263,63 @@ export class FireweaveRuntime {
     invocationContext?: ContextInput,
     options: EvaluateOptions = {},
   ): Promise<Decision> {
-    const keyResult = validateControlPointKey(controlPointKey);
-    if (!keyResult.ok) {
-      return this.errorDecision(controlPointKey, defaultValue, keyResult.error);
-    }
+    const invalid = invalidRead(controlPointKey, expectedType, defaultValue);
+    if (invalid !== undefined) return this.errorDecision(controlPointKey, defaultValue, invalid);
 
-    const defaultResult = validateDefaultValue(expectedType, defaultValue);
-    if (!defaultResult.ok) {
-      return this.errorDecision(controlPointKey, defaultValue, defaultResult.error);
-    }
+    const context = this.readContext(invocationContext);
+    if (isFireweaveError(context)) return this.errorDecision(controlPointKey, defaultValue, context);
 
-    const merged = mergeContexts(this.globalContext, this.clientContext, invocationContext);
-    const contextResult = validateContext(merged, this.contextPolicy);
-    if (!contextResult.ok) {
-      return this.errorDecision(controlPointKey, defaultValue, contextResult.error);
-    }
-    const context = contextResult.value;
-
-    const lifecycleError = this.lifecycleError();
-    if (lifecycleError !== undefined) {
-      return this.errorDecision(controlPointKey, defaultValue, lifecycleError);
-    }
-
-    let resolution: AdapterResolution;
+    let resolution: AdapterResolution | FireweaveError;
     try {
       const resolveOpts = options.signal !== undefined ? { signal: options.signal } : {};
-      resolution = await this.adapter.resolve(controlPointKey, context, resolveOpts);
+      resolution = await (this.config.results ?? this.adapter).resolve(controlPointKey, context, resolveOpts);
     } catch (err) {
-      // H-2: non-Fireweave (vendor/internal) exception text never reaches the
-      // outward errorMessage — the fixed taxonomy message is used and the
-      // original error is preserved on `cause` only.
-      const fw = isFireweaveError(err) ? err : new FireweaveError('Internal', { cause: err });
-      return this.errorDecision(controlPointKey, defaultValue, fw);
+      resolution = asFireweaveError(err);
     }
+    return this.toDecision(controlPointKey, expectedType, defaultValue, resolution, options);
+  }
+
+  /**
+   * All control points of one target, with one call (spec/result-cache.md
+   * section 5). Never rejects: a failure is in the decisions of the reader.
+   */
+  async readTarget(invocationContext?: ContextInput): Promise<TargetReader> {
+    const context = this.readContext(invocationContext);
+    const source = this.config.results ?? this.adapter;
+    let target: TargetResults;
+    if (isFireweaveError(context)) {
+      target = { results: new Map(), miss: context };
+    } else if (this.adapter.resolveAll === undefined || source.resolveAll === undefined) {
+      target = { results: new Map(), miss: new FireweaveError('UnsupportedCapability') };
+    } else {
+      try {
+        target = await source.resolveAll(context);
+      } catch (err) {
+        target = { results: new Map(), miss: asFireweaveError(err) };
+      }
+    }
+    return (controlPointKey, expectedType, defaultValue, options = {}) => {
+      const resolution =
+        invalidRead(controlPointKey, expectedType, defaultValue) ?? target.results.get(controlPointKey) ?? target.miss;
+      return this.toDecision(controlPointKey, expectedType, defaultValue, resolution, options);
+    };
+  }
+
+  /** Steps 3 and 4 of the validation: the context, then the lifecycle. */
+  private readContext(invocationContext: ContextInput | undefined): CanonicalContext | FireweaveError {
+    const merged = mergeContexts(this.globalContext, this.clientContext, invocationContext);
+    const result = validateContext(merged, this.contextPolicy);
+    return result.ok ? (this.lifecycleError() ?? result.value) : result.error;
+  }
+
+  private toDecision(
+    controlPointKey: string,
+    expectedType: ExpectedFlagType,
+    defaultValue: JsonValue,
+    resolution: AdapterResolution | FireweaveError,
+    options: EvaluateOptions,
+  ): Decision {
+    if (isFireweaveError(resolution)) return this.errorDecision(controlPointKey, defaultValue, resolution);
 
     if (!resolution.found) {
       // spec/modes.md "Behaviour per mode": local's unknown-key row is
@@ -308,7 +359,9 @@ export class FireweaveRuntime {
     if (resolution.fromCache === true) metadata['fireweave.fromCache'] = true;
 
     let reason: DecisionReason;
-    if (resolution.enabled === false) {
+    if (resolution.fromCache === true && resolution.reason === 'STALE') {
+      reason = 'STALE'; // the last known result, also of a disabled control point
+    } else if (resolution.enabled === false) {
       reason = 'DISABLED';
     } else if (resolution.reason !== undefined) {
       reason = resolution.reason;

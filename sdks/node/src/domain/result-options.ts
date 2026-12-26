@@ -1,0 +1,53 @@
+/** The options of the result cache and the stream (spec/result-cache.md section 2). */
+import { FireweaveError } from './errors.js';
+import { validateControlPointKey, type Validated } from './validation.js';
+
+export interface ResultCacheOptions {
+  /** How long a result is used after a failed call. Default 24 hours; 1 minute to 30 days. */
+  readonly maxAgeMs?: number;
+  /** Another `maxAgeMs` for single control points, by key. */
+  readonly maxAgeForMs?: Readonly<Record<string, number>>;
+  /** Number of results in memory: one for each target (with its attributes) and control point. Default 10,000. */
+  readonly maxEntries?: number;
+  /** Size of the results in memory. Default 10,000,000. */
+  readonly maxBytes?: number;
+}
+
+export interface ResultOptions {
+  /**
+   * How long a read uses a result from memory. Default 0: one call for each
+   * read. Otherwise 30 seconds to 24 hours: a change then arrives at the first
+   * read after that time, or sooner with `stream`.
+   */
+  readonly refreshIntervalMs?: number;
+  /** The limits of the results in memory, which reads use when a call fails. */
+  readonly cache?: ResultCacheOptions;
+}
+
+const MINUTE = 60_000;
+const DAY = 24 * 60 * MINUTE;
+
+export const DEFAULT_MAX_AGE_MS = DAY;
+export const DEFAULT_MAX_ENTRIES = 10_000;
+export const DEFAULT_MAX_BYTES = 10_000_000;
+
+/** RC-10: a value outside the limits is a Configuration error that names the option. */
+export function validateResultOptions<T extends ResultOptions>(options: T): Validated<T> {
+  const problems: string[] = [];
+  const range = (name: string, value: unknown, min: number, max: number): void => {
+    if (typeof value === 'number' && value >= min && value <= max) return;
+    problems.push(`${name} must be a number from ${min} to ${max}`);
+  };
+  const { refreshIntervalMs, cache } = options;
+  if (refreshIntervalMs !== undefined && refreshIntervalMs !== 0) range('refreshIntervalMs (if not 0)', refreshIntervalMs, 30_000, DAY);
+  if (cache?.maxAgeMs !== undefined) range('cache.maxAgeMs', cache.maxAgeMs, MINUTE, 30 * DAY);
+  for (const [key, value] of Object.entries(cache?.maxAgeForMs ?? {})) {
+    if (!validateControlPointKey(key).ok) problems.push('cache.maxAgeForMs has a key that is not a control point key');
+    range(`cache.maxAgeForMs['${key}']`, value, MINUTE, 30 * DAY);
+  }
+  if (cache?.maxEntries !== undefined) range('cache.maxEntries', cache.maxEntries, 1, Number.MAX_SAFE_INTEGER);
+  if (cache?.maxBytes !== undefined) range('cache.maxBytes', cache.maxBytes, 1, Number.MAX_SAFE_INTEGER);
+  return problems.length === 0
+    ? { ok: true, value: options }
+    : { ok: false, error: new FireweaveError('Configuration', { message: `[fireweave] ${problems.join('; ')}.` }) };
+}

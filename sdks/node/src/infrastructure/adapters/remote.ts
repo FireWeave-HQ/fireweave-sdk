@@ -21,6 +21,7 @@ import type {
   RegisterTargetOptions,
   RegisterTargetResult,
   ResolveOptions,
+  TargetResults,
 } from '../../application/ports.js';
 import type { CanonicalContext, Exposure, JsonValue, Signal } from '../../domain/types.js';
 
@@ -90,7 +91,8 @@ function mapHttpStatus(status: number): FireweaveError {
   if (status === 403) return new FireweaveError('Authorization');
   if (status === 429) return new FireweaveError('RateLimited');
   if (status >= 500) return new FireweaveError('BackendUnavailable');
-  return new FireweaveError('BackendUnavailable');
+  // The result cache looks for a 400: it is about one bad target (RC-13).
+  return new FireweaveError('BackendUnavailable', { cause: { status } });
 }
 
 /**
@@ -180,6 +182,32 @@ export class FireweaveRemoteAdapter implements BackendAdapter {
     context: CanonicalContext,
     options?: ResolveOptions,
   ): Promise<AdapterResolution> {
+    const response = await this.requestDecisions(context, options, controlPointKey);
+    const item = response.decisions?.find((d) => d.controlPointKey === controlPointKey);
+    if (item === undefined) {
+      const missing: AdapterResolution = { found: false };
+      if (response.quotaLimited === true) missing.quotaLimited = true;
+      return missing;
+    }
+    return this.toResolution(item, response.quotaLimited === true);
+  }
+
+  /** A request without keys: fw-server answers all control points of the target. */
+  async resolveAll(context: CanonicalContext, options?: ResolveOptions): Promise<TargetResults> {
+    const response = await this.requestDecisions(context, options);
+    if (!Array.isArray(response.decisions)) throw new FireweaveError('MalformedResponse');
+    const quotaLimited = response.quotaLimited === true;
+    return {
+      results: new Map(response.decisions.map((d) => [d.controlPointKey, this.toResolution(d, quotaLimited)])),
+      miss: quotaLimited ? { found: false, quotaLimited } : { found: false },
+    };
+  }
+
+  private async requestDecisions(
+    context: CanonicalContext,
+    options: ResolveOptions | undefined,
+    controlPointKey?: string,
+  ): Promise<EvaluateResponse> {
     if (this.closed) throw new FireweaveError('AlreadyClosed');
     if (!this.ready) throw new FireweaveError('NotReady');
     const targetingKeyResult = validateTargetingKey(context.targetingKey, true);
@@ -196,24 +224,13 @@ export class FireweaveRemoteAdapter implements BackendAdapter {
 
     const body: Record<string, unknown> = {
       targetingKey,
-      controlPointKeys: [controlPointKey],
+      ...(controlPointKey !== undefined ? { controlPointKeys: [controlPointKey] } : {}),
     };
     if (Object.keys(attributes).length > 0) body['attributes'] = attributes;
     if (context.groups !== undefined) body['groups'] = context.groups;
     if (context.groupProperties !== undefined) body['groupProperties'] = context.groupProperties;
 
-    const response = await this.requestJson<EvaluateResponse>(
-      EVALUATE_PATH,
-      body,
-      options?.signal,
-    );
-    const item = response.decisions?.find((d) => d.controlPointKey === controlPointKey);
-    if (item === undefined) {
-      const missing: AdapterResolution = { found: false };
-      if (response.quotaLimited === true) missing.quotaLimited = true;
-      return missing;
-    }
-    return this.toResolution(item, response.quotaLimited === true);
+    return this.requestJson<EvaluateResponse>(EVALUATE_PATH, body, options?.signal);
   }
 
   /**

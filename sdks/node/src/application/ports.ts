@@ -61,6 +61,13 @@ export interface ResolveOptions {
   signal?: AbortSignal;
 }
 
+/** The results of all control points of one target. */
+export interface TargetResults {
+  readonly results: ReadonlyMap<string, AdapterResolution | FireweaveError>;
+  /** What a control point that is not in `results` gives. */
+  readonly miss: AdapterResolution | FireweaveError;
+}
+
 export interface AdapterRuntimeFeatures {
   remoteEvaluation?: boolean;
   localEvaluation?: boolean;
@@ -82,6 +89,11 @@ export interface BackendAdapter {
   initialize(signal?: AbortSignal): Promise<void>;
   /** Resolve one flag. Throws FireweaveError for transport/auth/parse faults. */
   resolve(controlPointKey: string, context: CanonicalContext, options?: ResolveOptions): Promise<AdapterResolution>;
+  /**
+   * Resolve all control points of one target, for `forTarget` (optional
+   * capability). Throws like `resolve`.
+   */
+  resolveAll?(context: CanonicalContext, options?: ResolveOptions): Promise<TargetResults>;
   /**
    * Register a user or device so rules can target its durable properties
    * (optional capability). Resolves with `ok: false` rather than throwing —

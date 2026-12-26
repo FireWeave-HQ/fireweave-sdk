@@ -16,13 +16,15 @@
  * a failed `Validated` into the throw spec/modes.md requires.
  */
 import { FireweaveClient } from './client.js';
+import { ResultCache } from './result-cache.js';
 import { FireweaveRuntime } from './runtime.js';
 import { FireweaveLocalAdapter } from '../infrastructure/adapters/local.js';
 import { FireweaveRemoteAdapter } from '../infrastructure/adapters/remote.js';
 import type { FireweaveRemoteAdapterOptions } from '../infrastructure/adapters/remote.js';
+import { validateResultOptions, type ResultOptions } from '../domain/result-options.js';
 import { validateInitOptions } from '../domain/validation.js';
 
-export interface InitFireweaveRemoteOptions {
+export interface InitFireweaveRemoteOptions extends ResultOptions {
   /** Evaluate against fw-server over the network (spec/remote-protocol.md). */
   readonly mode: 'remote';
   /** Fireweave project/runtime key (project-api-key_…). Required — never read from env. */
@@ -73,6 +75,8 @@ async function initLocal(options: InitFireweaveLocalOptions): Promise<FireweaveC
 
 async function initRemote(options: InitFireweaveRemoteOptions): Promise<FireweaveClient> {
   const { apiKey, apiUrl, allowedHosts, fetch } = options;
+  const results = validateResultOptions(options);
+  if (!results.ok) throw results.error;
 
   const adapter = new FireweaveRemoteAdapter({
     apiKey,
@@ -85,6 +89,7 @@ async function initRemote(options: InitFireweaveRemoteOptions): Promise<Fireweav
     // canonical allowlist (hosts.ts) before any network I/O happens.
     host: apiUrl,
     ...(allowedHosts !== undefined ? { allowedHosts } : {}),
+    results: new ResultCache(adapter, options),
   });
   await runtime.initialize();
   return new FireweaveClient(runtime);
@@ -100,6 +105,7 @@ async function initRemote(options: InitFireweaveRemoteOptions): Promise<Fireweav
  *  - `mode: 'remote'` with `apiKey` or `apiUrl` missing/blank
  *  - `apiUrl` fails the host allowlist
  *  - `mode: 'local'` with credentials supplied
+ *  - an option of the result cache outside its limits (spec/result-cache.md)
  *
  * The first, second and fourth rows are `validateInitOptions`'s job; the
  * third is validated downstream, when `runtime.initialize()` brings the
