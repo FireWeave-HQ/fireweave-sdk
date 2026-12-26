@@ -518,6 +518,53 @@
           }
         }
       ]
+    },
+    {
+      "name": "a-whole-number-of-more-than-64-bits",
+      "steps": [
+        {
+          "do": "answer",
+          "status": 200,
+          "decisions": {
+            "a": true,
+            "n": 100000000000000000000
+          }
+        },
+        {
+          "do": "forTarget",
+          "as": "cp",
+          "context": {
+            "targetingKey": "u-1"
+          },
+          "expect": {
+            "calls": 1
+          }
+        },
+        {
+          "do": "read",
+          "key": "a",
+          "type": "boolean",
+          "default": false,
+          "on": "cp",
+          "expect": {
+            "value": true,
+            "reason": "TARGETING_MATCH",
+            "calls": 0
+          }
+        },
+        {
+          "do": "read",
+          "key": "n",
+          "type": "number",
+          "default": 1,
+          "on": "cp",
+          "expect": {
+            "value": 100000000000000000000,
+            "reason": "TARGETING_MATCH",
+            "calls": 0
+          }
+        }
+      ]
     }
   ],
   "compatibility": {

@@ -12,6 +12,7 @@ import ai.fireweave.sdk.domain.Reasons;
 import ai.fireweave.sdk.domain.Validation;
 import ai.fireweave.sdk.domain.Validation.Validated;
 
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.Map;
 import java.util.Set;
@@ -42,12 +43,23 @@ public final class FireweaveRuntime implements AutoCloseable {
 
     private final FireweaveConfig config;
     private final BackendAdapter adapter;
+    /** Where reads get their results; null for the adapter itself. */
+    private final ResultCache results;
+    /** Ends the change stream; it returns at once. */
+    private final Runnable endStream;
     private final Set<String> reservedAttributeKeys;
     private final Object stateLock = new Object();
     private volatile LifecycleState state = LifecycleState.UNINITIALIZED;
     private volatile FireweaveError lastError;
 
     public FireweaveRuntime(FireweaveConfig config, BackendAdapter adapter) {
+        this(config, adapter, null, () -> { });
+    }
+
+    /** {@link Fireweave#init} puts its result cache and the change stream here. */
+    FireweaveRuntime(FireweaveConfig config, BackendAdapter adapter, ResultCache results, Runnable endStream) {
+        this.results = results;
+        this.endStream = endStream;
         this.config = java.util.Objects.requireNonNull(config, "config");
         this.adapter = java.util.Objects.requireNonNull(adapter, "adapter");
         // task-10b item 4 (contracts/context/ctx-reserved-keys-rejected.json): bake
@@ -164,16 +176,67 @@ public final class FireweaveRuntime implements AutoCloseable {
                              EvaluationContext clientContext,
                              EvaluationContext invocationContext,
                              EvaluationOptions options) {
+        FireweaveException invalid = invalidRead(controlPointKey, type, defaultValue);
+        if (invalid != null) {
+            return errorDecision(controlPointKey, defaultValue, invalid);
+        }
+        EvaluationContext canonical;
+        try {
+            canonical = readContext(clientContext, invocationContext);
+        } catch (FireweaveException e) {
+            return errorDecision(controlPointKey, defaultValue, e);
+        }
+        return decide(results != null ? results::evaluate : adapter::evaluate,
+                new EvaluationRequest(controlPointKey, type, defaultValue, canonical, options));
+    }
+
+    /**
+     * All control points of one target, with one call (spec/result-cache.md section 5). Never
+     * throws: a failure is in the answers.
+     *
+     * <p>Internal: for the SDK itself. It can change in any release.
+     */
+    public TargetResults evaluateAll(EvaluationContext clientContext, EvaluationContext invocationContext) {
+        try {
+            EvaluationRequest request = new EvaluationRequest("", FlagType.OBJECT, JsonValue.ofNull(),
+                    readContext(clientContext, invocationContext), EvaluationOptions.withIncludePayload(true));
+            return results != null ? results.evaluateAll(request) : adapter.evaluateAll(request);
+        } catch (RuntimeException | StackOverflowError e) { // a very deep value
+            return request -> {
+                throw e;
+            };
+        }
+    }
+
+    /**
+     * Asks fw-server now, past the results in memory, for a check of the key. Throws the error of a
+     * call that failed. A refused key (401) deletes the results in memory, as in a read.
+     *
+     * <p>Internal: for the SDK itself. It can change in any release.
+     */
+    public Decision ask(EvaluationRequest request) throws FireweaveException {
+        try {
+            return adapter.evaluate(request);
+        } catch (FireweaveException e) {
+            if (results != null && e.kind() == ErrorKind.Authentication) {
+                results.clear();
+            }
+            throw e;
+        }
+    }
+
+    /** Steps 1 and 2 of the validation: the key, then the default against the type. Null when both are good. */
+    static FireweaveException invalidRead(String controlPointKey, FlagType type, JsonValue defaultValue) {
         Validated<String> keyResult = Validation.validateControlPointKey(controlPointKey);
         if (!keyResult.isOk()) {
-            return errorDecision(controlPointKey, defaultValue, keyResult.error());
+            return keyResult.error();
         }
-
         Validated<JsonValue> defaultResult = Validation.validateDefaultValue(type, defaultValue);
-        if (!defaultResult.isOk()) {
-            return errorDecision(controlPointKey, defaultValue, defaultResult.error());
-        }
+        return defaultResult.isOk() ? null : defaultResult.error();
+    }
 
+    /** Steps 3 and 4 of the validation: the context, then the lifecycle. */
+    private EvaluationContext readContext(EvaluationContext clientContext, EvaluationContext invocationContext) {
         EvaluationContext merged = config.globalContext()
                 .merge(clientContext == null ? EvaluationContext.empty() : clientContext)
                 .merge(invocationContext == null ? EvaluationContext.empty() : invocationContext);
@@ -181,24 +244,44 @@ public final class FireweaveRuntime implements AutoCloseable {
         Validated<EvaluationContext> contextResult = Validation.validateContext(
                 merged, config.requireTargetingKey(), config.limits(), reservedAttributeKeys);
         if (!contextResult.isOk()) {
-            return errorDecision(controlPointKey, defaultValue, contextResult.error());
+            throw contextResult.error();
         }
-        EvaluationContext canonical = contextResult.value();
-
         FireweaveException gate = lifecycleGate();
         if (gate != null) {
-            return errorDecision(controlPointKey, defaultValue, gate);
+            throw gate;
         }
+        return contextResult.value();
+    }
 
-        EvaluationRequest request = new EvaluationRequest(controlPointKey, type, defaultValue, canonical, options);
+    /** One valid read of {@code source}. Never throws. */
+    static Decision decide(TargetResults source, EvaluationRequest request) {
         try {
-            return adapter.evaluate(request);
+            Decision d = source.evaluate(request);
+            if (!Validation.matchesExpectedType(d.value(), request.type())) {
+                throw new FireweaveException(ErrorKind.TypeMismatch);
+            }
+            return withDefaultFields(d, request);
         } catch (FireweaveException e) {
-            return errorDecision(controlPointKey, defaultValue, e);
-        } catch (RuntimeException e) {
-            return errorDecision(controlPointKey, defaultValue,
+            return errorDecision(request.controlPointKey(), request.defaultValue(), e);
+        } catch (RuntimeException | StackOverflowError e) { // a very deep value
+            return errorDecision(request.controlPointKey(), request.defaultValue(),
                     new FireweaveException(ErrorKind.Internal, ErrorKind.Internal.defaultMessage(), e));
         }
+    }
+
+    /** RC-29: an object value gets the first-level fields that only the default has. */
+    private static Decision withDefaultFields(Decision d, EvaluationRequest request) {
+        JsonValue fallback = request.defaultValue();
+        if (request.type() != FlagType.OBJECT || d.value().kind() != JsonValue.Kind.OBJECT
+                || fallback.kind() != JsonValue.Kind.OBJECT
+                || d.value().asObject().keySet().containsAll(fallback.asObject().keySet())) {
+            return d;
+        }
+        Map<String, JsonValue> fields = new LinkedHashMap<>(fallback.asObject());
+        fields.putAll(d.value().asObject());
+        Decision.Builder b = RemoteTargetResults.copy(d, JsonValue.ofObject(fields), d.reason());
+        d.controlPointMetadata().forEach(b::metadata);
+        return b.build();
     }
 
     /** Non-null exception when the current lifecycle state cannot serve evaluations. */
@@ -250,6 +333,7 @@ public final class FireweaveRuntime implements AutoCloseable {
                 new java.util.concurrent.atomic.AtomicReference<>();
         Thread closer = new Thread(() -> {
             try {
+                endStream.run();
                 adapter.shutdown();
             } catch (RuntimeException e) {
                 failure.set(e);

@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "client-stream-reopen",
   "suite": "cache",
-  "description": "The first opening after a good load loads nothing. Each later opening loads one time.",
+  "description": "An opening at the first try after a good load loads nothing. Each other opening loads one time.",
   "rules": [
     "ST-4",
     "ST-5"
@@ -108,6 +108,73 @@
           "ms": 20000,
           "expect": {
             "calls": 0
+          }
+        }
+      ]
+    },
+    {
+      "name": "the-first-try-fails",
+      "options": {
+        "stream": true
+      },
+      "random": 0.5,
+      "steps": [
+        {
+          "do": "stream-answer",
+          "status": 503,
+          "error": "STREAM_NOT_AVAILABLE"
+        },
+        {
+          "do": "answer",
+          "status": 200,
+          "decisions": {
+            "a": true
+          }
+        },
+        {
+          "do": "load",
+          "context": {
+            "targetingKey": "u-1"
+          },
+          "expect": {
+            "calls": 1
+          }
+        },
+        {
+          "do": "advance",
+          "ms": 0,
+          "expect": {
+            "calls": 0,
+            "streams": 1
+          }
+        },
+        {
+          "do": "answer",
+          "status": 200,
+          "decisions": {
+            "a": false
+          }
+        },
+        {
+          "do": "stream-answer"
+        },
+        {
+          "do": "advance",
+          "ms": 179999,
+          "expect": {
+            "calls": 0,
+            "streams": 0
+          }
+        },
+        {
+          "do": "advance",
+          "ms": 1,
+          "expect": {
+            "calls": 1,
+            "streams": 1,
+            "changedKeys": [
+              "a"
+            ]
           }
         }
       ]

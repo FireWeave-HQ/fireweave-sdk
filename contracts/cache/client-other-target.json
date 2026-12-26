@@ -1,0 +1,153 @@
+{
+  "schemaVersion": 1,
+  "id": "client-other-target",
+  "suite": "cache",
+  "description": "Results belong to one target: after a load for another target that fails, a read never gives the results of the target before.",
+  "rules": [
+    "RC-3",
+    "RC-25"
+  ],
+  "profile": "client",
+  "provisional": false,
+  "cases": [
+    {
+      "name": "the-load-of-the-second-target-fails",
+      "steps": [
+        {
+          "do": "answer",
+          "status": 200,
+          "decisions": {
+            "a": true
+          }
+        },
+        {
+          "do": "load",
+          "context": {
+            "targetingKey": "u-1"
+          },
+          "expect": {
+            "calls": 1
+          }
+        },
+        {
+          "do": "answer",
+          "status": 500
+        },
+        {
+          "do": "load",
+          "context": {
+            "targetingKey": "u-2"
+          },
+          "expect": {
+            "calls": 1
+          }
+        },
+        {
+          "do": "read",
+          "key": "a",
+          "type": "boolean",
+          "default": false,
+          "expect": {
+            "value": false,
+            "reason": "ERROR",
+            "errorKind": "BackendUnavailable",
+            "calls": 0
+          }
+        },
+        {
+          "do": "answer",
+          "networkError": true
+        },
+        {
+          "do": "load",
+          "context": {
+            "targetingKey": "u-2"
+          },
+          "expect": {
+            "calls": 1
+          }
+        },
+        {
+          "do": "read",
+          "key": "a",
+          "type": "boolean",
+          "default": false,
+          "expect": {
+            "value": false,
+            "reason": "ERROR",
+            "errorKind": "Network",
+            "calls": 0
+          }
+        },
+        {
+          "do": "answer",
+          "status": 200,
+          "decisions": {
+            "a": true
+          }
+        },
+        {
+          "do": "load",
+          "context": {
+            "targetingKey": "u-2"
+          },
+          "expect": {
+            "calls": 1
+          }
+        },
+        {
+          "do": "read",
+          "key": "a",
+          "type": "boolean",
+          "default": false,
+          "expect": {
+            "value": true,
+            "reason": "TARGETING_MATCH",
+            "calls": 0
+          }
+        },
+        {
+          "do": "answer",
+          "status": 500
+        },
+        {
+          "do": "load",
+          "context": {
+            "targetingKey": "u-2"
+          },
+          "expect": {
+            "calls": 1
+          }
+        },
+        {
+          "do": "read",
+          "key": "a",
+          "type": "boolean",
+          "default": false,
+          "expect": {
+            "value": true,
+            "reason": "STALE",
+            "calls": 0
+          }
+        }
+      ]
+    }
+  ],
+  "compatibility": {
+    "node": "not-applicable",
+    "web": "pass",
+    "python": "not-applicable",
+    "go": "not-applicable",
+    "java": "not-applicable",
+    "rust": "not-applicable",
+    "swift": "pass",
+    "dart": "pass"
+  },
+  "limitations": {
+    "node": "client fixture; this SDK keeps the results of many targets and has no timer",
+    "python": "client fixture; this SDK keeps the results of many targets and has no timer",
+    "go": "client fixture; this SDK keeps the results of many targets and has no timer",
+    "java": "client fixture; this SDK keeps the results of many targets and has no timer",
+    "rust": "client fixture; this SDK keeps the results of many targets and has no timer"
+  }
+}

@@ -33,7 +33,9 @@ An app that updates from 3.1 and changes no code gets the following.
   Swift on a server. `stream` is off by default.
 - **[RC-3]** One change needs no option (RC-29 is the other): a call that **fails** (section 3) gives the last
   known result with the reason `STALE`, while that result is younger than `maxAge` (24 hours by default).
-  3.1 gave the default with `ERROR` on a server, and gave `STALE` without an end in a client.
+  3.1 gave the default with `ERROR` on a server, and gave `STALE` without an end in a client. The last known
+  result is always one of **this** target: a client whose load for another target fails no longer gives the results
+  of the target before, as 3.1 did (RC-25).
 - **[RC-4]** There is no new error kind: the 15 kinds of `errors.schema.json` stay. When the last known
   result is too old, the read gives the default with the reason `ERROR` and the kind of the call that
   failed. The message says that the last known result was too old.
@@ -49,7 +51,8 @@ An app that updates from 3.1 and changes no code gets the following.
 - **[RC-29]** The second change without an option: a json value that is an object gets each field that it
   does not have from the default of the read, when that default is an object. Only the first level counts:
   a field that the value has stays as it is, also with `null` or an object. A list is one value. It also
-  holds for a last known result and for `forTarget`. Only the control point engine gives json values, and
+  holds for a last known result and for `forTarget`. In a client SDK whose language compares objects by identity
+  (web, Dart), the same result and the same default give the same object: a render that compares it must end. Only the control point engine gives json values, and
   no project had one before this version, so no result of an existing app changes.
 - **[RC-9]** Public types stay usable. A new field is optional. A new method of an interface that a
   customer can implement has a default body, or is in a second, optional interface. A type that a customer
@@ -69,7 +72,7 @@ The customer sets them at start. Names follow each language (`refreshIntervalMs`
 | `stream` | one connection that announces each change (section 8) | off | |
 | `cache.maxAge` | how long a result is used after a failed call | 24 hours, or two `refreshInterval` if that is more | 1 minute to 30 days, and more than `refreshInterval` |
 | `cache.maxAgeFor` | another `maxAge` for one control point | none | those of `maxAge` |
-| `cache.maxEntries` | number of results in memory; server SDKs only | 10,000: that is 50 users with 200 control points each | 1 or more |
+| `cache.maxEntries` | number of results in memory; server SDKs only | 10,000: about 50 users with 200 control points each (the list of a `forTarget` call is one more entry) | 1 or more |
 | `cache.maxBytes` | size of the results | 10 MB (10,000,000) on a server, 1 MB (1,000,000) in an app | 1 or more |
 
 - **[RC-10]** A value outside the limits is a `Configuration` error at start in a server profile. The
@@ -203,13 +206,27 @@ Results in a server SDK are only in memory. After a restart the cache is empty.
 ## 7. A client SDK
 
 - **[RC-24]** A read answers at once from the results of the one target. It never makes a call.
-- **[RC-25]** After a failed load the reads give the last known results with `STALE`, until `maxAge`. The
-  next load that succeeds replaces them.
-- **[RC-26]** With a `refreshInterval`, the SDK loads again at each interval. Each load, whatever started it,
-  starts the timer again. After a failure it tries again
-  at the next interval, or at once when the network is back. The wait of section 4 is not for a client.
+- **[RC-25]** After a failed load the reads give the last known results of the **current target** with `STALE`,
+  until `maxAge`. The next load that succeeds replaces them. Results belong to one target: a read never gives those
+  of another person, not from memory, not from the store. While the first load for a new target runs, reads give
+  the results of the target before, as in 3.1. When it fails and the new target has no last known results, reads
+  give the default with `ERROR` and the kind of the failed call. When the first load of the app fails without
+  stored results, a read gives what 3.1 gives (web `STALE`, Dart and Swift `ERROR`).
+- **[RC-26]** With a `refreshInterval`, the SDK loads again at each interval. Each load of **all** control points,
+  whatever started it, starts the timer again, also when it fails. A load of given keys (after a stream message)
+  does not: else frequent changes of one control point would hide a lost message about another one without an end.
+  There is one load of this kind at a time; what arrives while it runs (a message, the timer, the screen) is one
+  load after it. It waits for a change of the target, but a change of the target (`identify`, `reset`) never
+  waits for it. After a failure the SDK tries again at the next interval, or at once when the network is back. The wait of
+  section 4 is not for a client.
 - **[RC-32]** An app loads at a timer only while a person can see it, and closes the stream while nobody can.
-  When it comes back it loads one time in total, also when the stream opens again. How the SDK knows it:
+  When it comes back:
+  - without `stream` it loads only when its timer would have run in between: the last load of all control points is
+    as old as `refreshInterval` or older. Else the timer goes on with the time that is left;
+  - with `stream` it loads one time in total, also when the stream opens again, because it could not hear messages;
+  - a load that failed, and the network came back while nobody could see the app: it loads one time.
+
+  How the SDK knows it:
   - web: `visibilitychange` for the screen, `online` for the network;
   - Swift: the notifications of UIKit or AppKit, and `NWPathMonitor`, where the platform has them;
   - Dart does not know Flutter: the app calls `setForeground(bool)` and `networkAvailable()`.
@@ -220,15 +237,19 @@ Results in a server SDK are only in memory. After a restart the cache is empty.
   in 3.1.
 - **[RC-27]** `onChange` gives the keys of the control points with a different value. The same values
   after a refresh are not a change.
-- **[RC-28]** `reset()` deletes the results. When the target changes during a load, the answer
-  for the previous target is dropped.
+- **[RC-28]** `reset()` deletes the results of the person before: they are gone when its load ends, also when it
+  fails. When the target changes during a load, the answer for the previous target is dropped.
+- **[RC-34]** RC-17 holds for a client too: loads have numbers in the order in which they start, and an answer never
+  replaces or removes a result of a load that started later. The failure of a load does nothing when a later load of
+  all control points already answered.
 - **[RC-33]** A client SDK can keep its results on the device, so that an app that starts without a network
   gives last known results. It does this only where the app already lets it store something:
   - web: only with `persistence: 'localStorage'`, where the identity is; never with `'memory'`;
   - Swift: only in the app profile, and only with its persistent setting (`.userDefaults`);
   - Dart: only with a `resultStore` that the app gives.
 
-  A record is for one key, url, environment and target. `reset`, `forget` and another target delete it. A
+  A record is for one key, url, environment and target. `reset`, `forget` and another target delete it, at once
+  and not after the load. A page or app that another one signed out does not write it again. A
   record larger than `maxBytes` is not stored; the results stay in memory, with one log line. It has a wall-clock
   time, and an age below zero counts as old. While the first load runs, a read gives what 3.1 gives. Only when
   that load failed do the reads give the stored results with `STALE`, until `maxAge`. This is a part of RC-3.
@@ -248,9 +269,10 @@ announces the **names** of the control points that changed, never a value.
   client SDK loads these keys after a random time from 0 to `spreadMs`; the answer replaces only them.
 - **[ST-4]** A stream is **open** at its first byte, not at its headers: fw-server sends a comment line at once,
   and a proxy can hold the data back. When a stream opens, a server SDK treats all results as not new, because
-  it possibly missed a message; this also ends each wait of section 4. A client SDK loads nothing at the
-  first opening after a load that succeeded. At each later opening it loads one time, but not a second time when the app just
-  came back and loads for that (RC-32).
+  it possibly missed a message; this also ends each wait of section 4. A client SDK loads nothing
+  at an opening of the first try, without a wait before it, after a load that succeeded or while the load of an app
+  that came back runs (RC-32). At every other opening it loads one time, because it possibly missed a message: after
+  a refusal, after `SERVER_STOPPING`, after an end, and when the app came back while the stream still waited.
 - **[ST-5]** After a stream that was open for 30 seconds or more ends, the SDK opens it again after a random
   time from 0 to 20 seconds, never at once. It does the same after a 503 with the error `SERVER_STOPPING`.
 - **[ST-6]** 30 seconds without a byte (two missed heartbeats) end the stream, also before the first byte.

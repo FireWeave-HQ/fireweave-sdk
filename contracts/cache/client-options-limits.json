@@ -23,19 +23,19 @@
           }
         },
         {
-          "do": "advance",
-          "ms": 0,
-          "expect": {
-            "logLines": 1
-          }
-        },
-        {
           "do": "load",
           "context": {
             "targetingKey": "u-1"
           },
           "expect": {
             "calls": 1
+          }
+        },
+        {
+          "do": "advance",
+          "ms": 0,
+          "expect": {
+            "logLines": 1
           }
         },
         {

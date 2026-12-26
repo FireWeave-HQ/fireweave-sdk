@@ -4,6 +4,7 @@
   "suite": "cache",
   "description": "Without a stream the SDK works as before, with one log line.",
   "rules": [
+    "RC-12",
     "ST-1",
     "ST-5",
     "ST-7",
@@ -210,6 +211,91 @@
             "calls": 0,
             "streams": 0,
             "logLines": 0
+          }
+        }
+      ]
+    },
+    {
+      "name": "a-401-deletes-the-results",
+      "options": {
+        "refreshIntervalMs": 3600000,
+        "stream": true
+      },
+      "random": 0.5,
+      "steps": [
+        {
+          "do": "answer",
+          "status": 200,
+          "decisions": {
+            "a": true
+          }
+        },
+        {
+          "do": "advance",
+          "ms": 0,
+          "expect": {
+            "streams": 1,
+            "logLines": 0
+          }
+        },
+        {
+          "do": "read",
+          "key": "a",
+          "type": "boolean",
+          "default": false,
+          "context": {
+            "targetingKey": "u-1"
+          },
+          "expect": {
+            "value": true,
+            "reason": "TARGETING_MATCH",
+            "calls": 1
+          }
+        },
+        {
+          "do": "advance",
+          "ms": 20000
+        },
+        {
+          "do": "stream-heartbeat"
+        },
+        {
+          "do": "advance",
+          "ms": 10000
+        },
+        {
+          "do": "stream-answer",
+          "status": 401,
+          "error": "UNAUTHORIZED"
+        },
+        {
+          "do": "answer",
+          "status": 500
+        },
+        {
+          "do": "stream-end"
+        },
+        {
+          "do": "advance",
+          "ms": 10000,
+          "expect": {
+            "streams": 1,
+            "logLines": 1
+          }
+        },
+        {
+          "do": "read",
+          "key": "a",
+          "type": "boolean",
+          "default": false,
+          "context": {
+            "targetingKey": "u-1"
+          },
+          "expect": {
+            "value": false,
+            "reason": "ERROR",
+            "errorKind": "BackendUnavailable",
+            "calls": 1
           }
         }
       ]
@@ -697,6 +783,20 @@
           "expect": {
             "streams": 1,
             "logLines": 0
+          }
+        },
+        {
+          "do": "read",
+          "key": "a",
+          "type": "boolean",
+          "default": false,
+          "context": {
+            "targetingKey": "u-1"
+          },
+          "expect": {
+            "value": true,
+            "reason": "TARGETING_MATCH",
+            "calls": 0
           }
         }
       ]

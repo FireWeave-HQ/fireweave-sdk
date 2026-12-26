@@ -134,6 +134,15 @@ public final class FireweaveClient implements AutoCloseable {
         private ControlPoints() {
         }
 
+        /**
+         * Read many control points of one target with one call:
+         * {@code TargetControlPoints cp = controlPoints().forTarget(user); cp.getBooleanValue("key", false)}.
+         * Never throws. After a failed call the reads give the last known results, or the defaults.
+         */
+        public TargetControlPoints forTarget(EvaluationContext ctx) {
+            return new TargetControlPoints(runtime.evaluateAll(clientContext, ctx));
+        }
+
         /** Detailed evaluation; never throws (defaults degrade with reason=ERROR). */
         public Decision evaluate(String controlPointKey,
                                  FlagType type,

@@ -5,11 +5,13 @@ import ai.fireweave.sdk.application.EvaluationRequest;
 import ai.fireweave.sdk.application.FireweaveConfig;
 import ai.fireweave.sdk.application.RegisterTargetOptions;
 import ai.fireweave.sdk.application.RegisterTargetResult;
+import ai.fireweave.sdk.application.RemoteTargetResults;
 import ai.fireweave.sdk.domain.Decision;
 import ai.fireweave.sdk.domain.ErrorKind;
 import ai.fireweave.sdk.domain.EvaluationContext;
 import ai.fireweave.sdk.domain.FireweaveError;
 import ai.fireweave.sdk.domain.FireweaveException;
+import ai.fireweave.sdk.domain.FireweaveException.Reply;
 import ai.fireweave.sdk.domain.JsonValue;
 import ai.fireweave.sdk.domain.Reasons;
 
@@ -18,14 +20,22 @@ import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.net.http.HttpTimeoutException;
+import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionStage;
+import java.util.concurrent.Flow;
+import java.util.concurrent.TimeUnit;
+import java.util.function.Consumer;
 
 /**
  * Fireweave remote backend adapter (ADR-0005) — <b>default production path</b>.
@@ -110,6 +120,57 @@ public final class FireweaveRemoteAdapter implements BackendAdapter {
 
     @Override
     public Decision evaluate(EvaluationRequest request) throws FireweaveException {
+        Answer answer = ask(request, Collections.singletonList(JsonValue.of(request.controlPointKey())));
+        for (JsonValue item : answer.decisions) {
+            if (!request.controlPointKey().equals(keyOf(item))) {
+                continue;
+            }
+            if (isFound(item)) {
+                return toDecision(item, request, answer.quotaLimited);
+            }
+            if (!answer.quotaLimited) {
+                throw new FireweaveException(ErrorKind.ControlPointNotFound).withReply(Reply.NOT_FOUND);
+            }
+            break;
+        }
+        // Key absent from the decisions array entirely is the same "unknown to the backend"
+        // outcome as an explicit found:false item (spec/control-points.md return-discipline
+        // table) — deliberately NOT the local adapter's matched=false/DEFAULT seam, which does
+        // not apply here. Only the reply tells them apart: this answer says nothing about the key.
+        throw answer.saysNothing();
+    }
+
+    /** A request without keys: fw-server answers all control points of the target. */
+    @Override
+    public RemoteTargetResults evaluateAll(EvaluationRequest request) throws FireweaveException {
+        Answer answer = ask(request, null);
+        Map<String, Decision> found = new LinkedHashMap<>();
+        for (JsonValue item : answer.decisions) {
+            if (keyOf(item) != null && isFound(item)) {
+                found.putIfAbsent(keyOf(item), toDecision(item, request, answer.quotaLimited));
+            }
+        }
+        return new RemoteTargetResults(found, answer.quotaLimited);
+    }
+
+    /** The body of an evaluate answer. */
+    private static final class Answer {
+        final List<JsonValue> decisions;
+        final boolean quotaLimited;
+
+        Answer(List<JsonValue> decisions, boolean quotaLimited) {
+            this.decisions = decisions;
+            this.quotaLimited = quotaLimited;
+        }
+
+        FireweaveException saysNothing() {
+            return (quotaLimited ? FireweaveException.quotaLimited() : new FireweaveException(ErrorKind.ControlPointNotFound))
+                    .withReply(Reply.BAD);
+        }
+    }
+
+    /** One evaluate call; without {@code controlPointKeys} it asks for all of them. */
+    private Answer ask(EvaluationRequest request, List<JsonValue> controlPointKeys) throws FireweaveException {
         if (closed) {
             throw new FireweaveException(ErrorKind.AlreadyClosed);
         }
@@ -124,9 +185,9 @@ public final class FireweaveRemoteAdapter implements BackendAdapter {
 
         Map<String, JsonValue> body = new LinkedHashMap<>();
         body.put("targetingKey", JsonValue.of(targetingKey));
-        List<JsonValue> controlPointKeys = new ArrayList<>();
-        controlPointKeys.add(JsonValue.of(request.controlPointKey()));
-        body.put("controlPointKeys", JsonValue.ofArray(controlPointKeys));
+        if (controlPointKeys != null) {
+            body.put("controlPointKeys", JsonValue.ofArray(controlPointKeys));
+        }
 
         Map<String, JsonValue> attributes = new LinkedHashMap<>();
         for (Map.Entry<String, JsonValue> e : ctx.attributes().entrySet()) {
@@ -155,77 +216,72 @@ public final class FireweaveRemoteAdapter implements BackendAdapter {
             body.put("groupProperties", JsonValue.ofObject(groupProperties));
         }
 
-        JsonValue response = postJson(EVALUATE_PATH, JsonValue.ofObject(body));
-        if (response.kind() != JsonValue.Kind.OBJECT) {
-            throw new FireweaveException(ErrorKind.MalformedResponse);
+        HttpResponse<String> response = post(EVALUATE_PATH, JsonValue.ofObject(body));
+        JsonValue answer = parse(response);
+        if (answer.kind() != JsonValue.Kind.OBJECT) {
+            throw new FireweaveException(ErrorKind.MalformedResponse).withReply(Reply.BAD);
         }
-        Map<String, JsonValue> root = response.asObject();
-        boolean quotaLimited = false;
+        Map<String, JsonValue> root = answer.asObject();
         JsonValue quotaNode = root.get("quotaLimited");
-        if (quotaNode != null && quotaNode.kind() == JsonValue.Kind.BOOLEAN) {
-            quotaLimited = quotaNode.asBoolean();
+        boolean quotaLimited = quotaNode != null && quotaNode.kind() == JsonValue.Kind.BOOLEAN && quotaNode.asBoolean();
+        JsonValue decisions = root.get("decisions");
+        // A redirect is no answer of fw-server, whatever its body says.
+        if (response.statusCode() >= 300 || decisions == null || decisions.kind() != JsonValue.Kind.ARRAY) {
+            throw new Answer(Collections.emptyList(), quotaLimited).saysNothing();
         }
-        JsonValue decisionsNode = root.get("decisions");
-        if (decisionsNode == null || decisionsNode.kind() != JsonValue.Kind.ARRAY) {
-            throw quotaLimited ? FireweaveException.quotaLimited() : new FireweaveException(ErrorKind.ControlPointNotFound);
+        return new Answer(decisions.asArray(), quotaLimited);
+    }
+
+    /** The control point an item of {@code decisions} is about, or null. */
+    private static String keyOf(JsonValue item) {
+        JsonValue key = item.kind() == JsonValue.Kind.OBJECT ? item.asObject().get("controlPointKey") : null;
+        return key != null && key.kind() == JsonValue.Kind.STRING ? key.asString() : null;
+    }
+
+    private static boolean isFound(JsonValue item) {
+        JsonValue found = item.asObject().get("found");
+        return found == null || found.kind() != JsonValue.Kind.BOOLEAN || found.asBoolean();
+    }
+
+    private static Decision toDecision(JsonValue item, EvaluationRequest request, boolean quotaLimited) {
+        Map<String, JsonValue> d = item.asObject();
+        JsonValue value = d.get("value");
+        if (value == null) {
+            value = request.defaultValue();
         }
-        for (JsonValue item : decisionsNode.asArray()) {
-            if (item.kind() != JsonValue.Kind.OBJECT) {
-                continue;
-            }
-            Map<String, JsonValue> d = item.asObject();
-            JsonValue keyNode = d.get("controlPointKey");
-            if (keyNode == null || keyNode.kind() != JsonValue.Kind.STRING
-                    || !request.controlPointKey().equals(keyNode.asString())) {
-                continue;
-            }
-            JsonValue foundNode = d.get("found");
-            if (foundNode != null && foundNode.kind() == JsonValue.Kind.BOOLEAN && !foundNode.asBoolean()) {
-                throw quotaLimited ? FireweaveException.quotaLimited() : new FireweaveException(ErrorKind.ControlPointNotFound);
-            }
-            JsonValue value = d.get("value");
-            if (value == null) {
-                value = request.defaultValue();
-            }
-            String reason = Reasons.TARGETING_MATCH;
-            JsonValue reasonNode = d.get("reason");
-            if (reasonNode != null && reasonNode.kind() == JsonValue.Kind.STRING) {
-                reason = reasonNode.asString();
-            }
-            Decision.Builder b = Decision.builder(request.controlPointKey()).value(value).reason(reason);
-            JsonValue variant = d.get("variant");
-            if (variant != null && variant.kind() == JsonValue.Kind.STRING) {
-                b.variant(variant.asString());
-            }
-            JsonValue meta = d.get("controlPointMetadata");
-            if (meta != null && meta.kind() == JsonValue.Kind.OBJECT) {
-                for (Map.Entry<String, JsonValue> m : meta.asObject().entrySet()) {
-                    Object scalar = toScalar(m.getValue());
-                    if (scalar != null) {
-                        b.metadata(m.getKey(), scalar);
-                    }
+        String reason = Reasons.TARGETING_MATCH;
+        JsonValue reasonNode = d.get("reason");
+        if (reasonNode != null && reasonNode.kind() == JsonValue.Kind.STRING) {
+            reason = reasonNode.asString();
+        }
+        Decision.Builder b = Decision.builder(keyOf(item)).value(value).reason(reason);
+        JsonValue variant = d.get("variant");
+        if (variant != null && variant.kind() == JsonValue.Kind.STRING) {
+            b.variant(variant.asString());
+        }
+        JsonValue meta = d.get("controlPointMetadata");
+        if (meta != null && meta.kind() == JsonValue.Kind.OBJECT) {
+            for (Map.Entry<String, JsonValue> m : meta.asObject().entrySet()) {
+                Object scalar = toScalar(m.getValue());
+                if (scalar != null) {
+                    b.metadata(m.getKey(), scalar);
                 }
             }
-            if (quotaLimited) {
-                b.metadata("fireweave.quotaLimited", true);
-            }
-            // task-10b item 5 parity (mirrors python's/node's remote adapters, which already
-            // read an item-level "payload" wire field): read unconditionally, attach only when
-            // the caller's EvaluationOptions requests it.
-            JsonValue payload = d.get("payload");
-            if (request.options().includePayload() && payload != null && payload.kind() != JsonValue.Kind.NULL) {
-                // toPayloadString: a raw JSON-string wire payload passes through verbatim rather
-                // than being re-serialized (double-encoding it) — mirrors node's/python's remote
-                // adapters, which already special-case this shape.
-                b.metadata("fireweave.payload", payload.toPayloadString());
-            }
-            return b.build();
         }
-        // Key absent from the decisions array entirely is the same "unknown to the backend"
-        // outcome as an explicit found:false item (spec/control-points.md return-discipline
-        // table) — deliberately NOT the local adapter's matched=false/DEFAULT seam, which does
-        // not apply here.
-        throw quotaLimited ? FireweaveException.quotaLimited() : new FireweaveException(ErrorKind.ControlPointNotFound);
+        if (quotaLimited) {
+            b.metadata("fireweave.quotaLimited", true);
+        }
+        // task-10b item 5 parity (mirrors python's/node's remote adapters, which already
+        // read an item-level "payload" wire field): read unconditionally, attach only when
+        // the caller's EvaluationOptions requests it.
+        JsonValue payload = d.get("payload");
+        if (request.options().includePayload() && payload != null && payload.kind() != JsonValue.Kind.NULL) {
+            // toPayloadString: a raw JSON-string wire payload passes through verbatim rather
+            // than being re-serialized (double-encoding it) — mirrors node's/python's remote
+            // adapters, which already special-case this shape.
+            b.metadata("fireweave.payload", payload.toPayloadString());
+        }
+        return b.build();
     }
 
     /**
@@ -265,7 +321,7 @@ public final class FireweaveRemoteAdapter implements BackendAdapter {
         FireweaveError lastError = null;
         for (int attempt = 0; attempt < 2; attempt++) {
             try {
-                postJson(REGISTER_TARGET_PATH, JsonValue.ofObject(body));
+                parse(post(REGISTER_TARGET_PATH, JsonValue.ofObject(body)));
                 return RegisterTargetResult.success();
             } catch (FireweaveException e) {
                 lastError = FireweaveError.from(e);
@@ -293,7 +349,7 @@ public final class FireweaveRemoteAdapter implements BackendAdapter {
         ready = false;
     }
 
-    private JsonValue postJson(String path, JsonValue body) throws FireweaveException {
+    private HttpResponse<String> post(String path, JsonValue body) throws FireweaveException {
         HttpRequest request = HttpRequest.newBuilder()
                 .uri(URI.create(apiUrl + path))
                 .timeout(Duration.ofMillis(requestTimeoutMs))
@@ -301,36 +357,121 @@ public final class FireweaveRemoteAdapter implements BackendAdapter {
                 .header("Authorization", "Bearer " + apiKey)
                 .POST(HttpRequest.BodyPublishers.ofString(body.toCanonicalJson(), StandardCharsets.UTF_8))
                 .build();
+        TimedBodyHandler handler = new TimedBodyHandler(requestTimeoutMs);
         try {
-            HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
+            HttpResponse<String> response = httpClient.send(request, handler);
             int status = response.statusCode();
             if (status == 401) {
-                throw new FireweaveException(ErrorKind.Authentication);
+                throw new FireweaveException(ErrorKind.Authentication).withReply(Reply.BAD);
             }
             if (status == 403) {
-                throw new FireweaveException(ErrorKind.Authorization);
+                throw new FireweaveException(ErrorKind.Authorization).withReply(Reply.BAD);
             }
             if (status == 429) {
-                throw new FireweaveException(ErrorKind.RateLimited);
-            }
-            if (status >= 500) {
-                throw new FireweaveException(ErrorKind.BackendUnavailable);
+                throw new FireweaveException(ErrorKind.RateLimited).withReply(Reply.BAD);
             }
             if (status >= 400) {
-                throw new FireweaveException(ErrorKind.BackendUnavailable);
+                throw new FireweaveException(ErrorKind.BackendUnavailable)
+                        .withReply(status == 400 ? Reply.BAD_REQUEST : Reply.BAD);
             }
-            return MinimalJson.parse(response.body());
+            return response;
         } catch (FireweaveException e) {
             throw e;
-        } catch (java.net.http.HttpTimeoutException e) {
-            throw new FireweaveException(ErrorKind.Timeout, ErrorKind.Timeout.defaultMessage(), e);
+        } catch (HttpTimeoutException e) {
+            throw new FireweaveException(ErrorKind.Timeout, ErrorKind.Timeout.defaultMessage(), e)
+                    .withReply(handler.reply());
         } catch (IOException e) {
-            throw new FireweaveException(ErrorKind.Network, ErrorKind.Network.defaultMessage(), e);
+            throw new FireweaveException(ErrorKind.Network, ErrorKind.Network.defaultMessage(), e)
+                    .withReply(handler.reply());
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
-            throw new FireweaveException(ErrorKind.Timeout, ErrorKind.Timeout.defaultMessage(), e);
+            throw new FireweaveException(ErrorKind.Timeout, ErrorKind.Timeout.defaultMessage(), e)
+                    .withReply(Reply.CANCELLED);
         } catch (RuntimeException e) {
-            throw new FireweaveException(ErrorKind.MalformedResponse, ErrorKind.MalformedResponse.defaultMessage(), e);
+            throw new FireweaveException(ErrorKind.MalformedResponse, ErrorKind.MalformedResponse.defaultMessage(), e)
+                    .withReply(handler.reply());
+        }
+    }
+
+    private static JsonValue parse(HttpResponse<String> response) throws FireweaveException {
+        try {
+            return MinimalJson.parse(response.body());
+        } catch (RuntimeException | StackOverflowError e) {
+            throw new FireweaveException(ErrorKind.MalformedResponse, ErrorKind.MalformedResponse.defaultMessage(), e)
+                    .withReply(Reply.BAD);
+        }
+    }
+
+    /**
+     * Reads the body as text within the time of the whole call: {@link HttpRequest#timeout()} ends
+     * at the headers. It also knows whether a status came, which an exception does not say.
+     */
+    private static final class TimedBodyHandler implements HttpResponse.BodyHandler<String> {
+        private final long endsAt;
+        private volatile boolean answered;
+
+        TimedBodyHandler(int timeoutMs) {
+            this.endsAt = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs);
+        }
+
+        Reply reply() {
+            return answered ? Reply.BAD : Reply.NONE;
+        }
+
+        @Override
+        public HttpResponse.BodySubscriber<String> apply(HttpResponse.ResponseInfo info) {
+            answered = true;
+            HttpResponse.BodySubscriber<String> text = HttpResponse.BodySubscribers.ofString(StandardCharsets.UTF_8);
+            CompletableFuture<String> body = new CompletableFuture<>();
+            Consumer<Throwable> fail = error -> {
+                if (info.statusCode() >= 400) {
+                    body.complete(""); // the status says everything
+                } else {
+                    body.completeExceptionally(error);
+                }
+            };
+            text.getBody().whenComplete((value, error) -> {
+                if (error != null) {
+                    fail.accept(error);
+                } else {
+                    body.complete(value);
+                }
+            });
+            return new HttpResponse.BodySubscriber<>() {
+                @Override
+                public CompletionStage<String> getBody() {
+                    return body;
+                }
+
+                @Override
+                public void onSubscribe(Flow.Subscription subscription) {
+                    CompletableFuture<Void> limit = new CompletableFuture<Void>()
+                            .completeOnTimeout(null, Math.max(0, endsAt - System.nanoTime()), TimeUnit.NANOSECONDS);
+                    limit.thenRun(() -> {
+                        if (!body.isDone()) {
+                            fail.accept(new HttpTimeoutException("request timed out"));
+                            subscription.cancel();
+                        }
+                    });
+                    body.whenComplete((value, error) -> limit.complete(null)); // also ends its timer
+                    text.onSubscribe(subscription);
+                }
+
+                @Override
+                public void onNext(List<ByteBuffer> item) {
+                    text.onNext(item);
+                }
+
+                @Override
+                public void onError(Throwable error) {
+                    text.onError(error);
+                }
+
+                @Override
+                public void onComplete() {
+                    text.onComplete();
+                }
+            };
         }
     }
 
@@ -533,7 +674,12 @@ public final class FireweaveRemoteAdapter implements BackendAdapter {
             if (frac) {
                 return Double.parseDouble(num);
             }
-            long l = Long.parseLong(num);
+            long l;
+            try {
+                l = Long.parseLong(num);
+            } catch (NumberFormatException e) {
+                return Double.parseDouble(num); // more than 64 bits, as 1e20 from fw-server; "" still throws
+            }
             if (l >= Integer.MIN_VALUE && l <= Integer.MAX_VALUE) {
                 return (int) l;
             }

@@ -41,6 +41,17 @@ public interface BackendAdapter extends AutoCloseable {
     Decision evaluate(EvaluationRequest request) throws FireweaveException;
 
     /**
+     * Resolve all control points of one target, for {@code controlPoints().forTarget}. The key of
+     * {@code request} is empty; its default stands where a control point has no value. Throws like
+     * {@link #evaluate}.
+     *
+     * <p>Default: {@link ErrorKind#UnsupportedCapability}.
+     */
+    default TargetResults evaluateAll(EvaluationRequest request) throws FireweaveException {
+        throw new FireweaveException(ErrorKind.UnsupportedCapability);
+    }
+
+    /**
      * Register a user or device so rules can target its durable properties
      * ({@code POST /v1/targets/register}).
      *
