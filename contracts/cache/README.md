@@ -30,6 +30,9 @@ also pass on the code before the cache.
 Go has plain fields in its cache options, where zero means "not set". So Go does not run the cases
 `no-entries` and `no-bytes` of `options-limits`; a negative value is a `Configuration` error there.
 
+`cache-cancelled-read` is for an SDK whose cancel ends the call: Node. A read of Python, Java and Rust has no
+cancel signal. In Go the call runs on its own (RC-16), so its tests are in `sdks/go/application/resultcache_test.go`.
+
 ## Steps
 
 | `do` | Meaning |
