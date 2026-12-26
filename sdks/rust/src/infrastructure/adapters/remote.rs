@@ -8,7 +8,7 @@
 //! fw-server's concern.
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use crate::application::ports::{
@@ -242,10 +242,13 @@ impl EvaluateCall for FireweaveRemoteAdapter {
 
 /// One item of `decisions`: its control point, and `None` when that is
 /// unknown to the backend.
-fn to_decision(item: &JsonValue) -> Option<(String, Option<FlagResolution>)> {
+fn to_decision(item: &JsonValue) -> Option<(String, Option<Arc<FlagResolution>>)> {
     let key = item.get("controlPointKey").and_then(JsonValue::as_str)?;
     let found = item.get("found").and_then(JsonValue::as_bool) != Some(false);
-    Some((key.to_string(), found.then(|| to_resolution(item))))
+    Some((
+        key.to_string(),
+        found.then(|| Arc::new(to_resolution(item))),
+    ))
 }
 
 fn to_resolution(item: &JsonValue) -> FlagResolution {
@@ -335,6 +338,7 @@ impl BackendAdapter for FireweaveRemoteAdapter {
             .flatten()
             .find(|(key, _)| key == control_point_key)
             .and_then(|(_, result)| result)
+            .map(Arc::unwrap_or_clone)
             .ok_or_else(|| FireweaveError::flag_not_found(answer.quota_limited))
     }
 
@@ -348,7 +352,14 @@ impl BackendAdapter for FireweaveRemoteAdapter {
         let not_found = FireweaveError::flag_not_found(answer.quota_limited);
         let results = decisions
             .into_iter()
-            .map(|(key, result)| (key, result.ok_or_else(|| not_found.clone())))
+            .map(|(key, result)| {
+                (
+                    key,
+                    result
+                        .map(Arc::unwrap_or_clone)
+                        .ok_or_else(|| not_found.clone()),
+                )
+            })
             .collect();
         Ok(TargetResults::new(results, Err(not_found)))
     }

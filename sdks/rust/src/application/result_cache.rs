@@ -13,10 +13,13 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
+use serde_json::Map;
+
 use crate::domain::context::EvaluationContext;
 use crate::domain::decision::reason;
 use crate::domain::errors::{ErrorKind, FireweaveError};
 use crate::domain::result_options::{ResultLimits, SHORTEST_REFRESH};
+use crate::domain::types::JsonValue;
 
 use super::ports::{FlagResolution, TargetResults};
 
@@ -25,7 +28,7 @@ use super::ports::{FlagResolution, TargetResults};
 pub(crate) struct Answer {
     /// By control point; a `None` result does not exist. `None` for all of
     /// it: the answer has no list of decisions.
-    pub(crate) decisions: Option<Vec<(String, Option<FlagResolution>)>>,
+    pub(crate) decisions: Option<Vec<(String, Option<Arc<FlagResolution>>)>>,
     pub(crate) quota_limited: bool,
 }
 
@@ -76,9 +79,11 @@ const ALL: &str = "";
 /// control point key has a control character.
 const SERVER: &str = "\0";
 
+#[derive(Clone)]
 enum Kept {
-    /// `None`: the control point does not exist.
-    Result(Option<FlagResolution>),
+    /// `None`: the control point does not exist. Shared, so a read copies it
+    /// after it gave the lock back.
+    Result(Option<Arc<FlagResolution>>),
     /// The control points that the last answer for all of them had.
     List(Vec<String>),
 }
@@ -203,7 +208,9 @@ impl ResultCache {
             .max(st.changed.get(key).copied().unwrap_or(0));
         if let Some(entry) = st.entry(&target, key) {
             if self.is_new(entry, changed) {
-                return entry.kept.result();
+                let kept = entry.kept.clone();
+                drop(st);
+                return kept.result();
             }
             if let Some(error) = self.waiting(&mut st, &target, key) {
                 return self.last_known(&mut st, &target, key, &error);
@@ -231,8 +238,12 @@ impl ResultCache {
         let changed = st.changed_any;
         if let Some(list) = st.entry(&target, ALL) {
             if self.is_new(list, changed) {
-                if let Some(results) = st.listed(&target, list) {
-                    return results;
+                if let Some(listed) = st.listed(&target, list) {
+                    drop(st);
+                    let mut all = TargetResults::failed(FireweaveError::flag_not_found(false));
+                    let results = listed.into_iter().map(|(key, kept)| (key, kept.result()));
+                    all.results.extend(results);
+                    return all;
                 }
             }
             if let Some(error) = self.waiting(&mut st, &target, ALL) {
@@ -529,7 +540,7 @@ impl ResultCache {
         Ok(FlagResolution {
             fireweave_reason: Some(reason::STALE.to_string()),
             from_cache: true,
-            ..result.clone()
+            ..FlagResolution::clone(result)
         })
     }
 
@@ -552,7 +563,7 @@ impl ResultCache {
 impl Answer {
     /// The decisions that say something: "does not exist" says nothing when
     /// the quota was reached before the evaluation (RC-11).
-    fn said(&self) -> impl Iterator<Item = &(String, Option<FlagResolution>)> {
+    fn said(&self) -> impl Iterator<Item = &(String, Option<Arc<FlagResolution>>)> {
         let quota_limited = self.quota_limited;
         self.decisions
             .iter()
@@ -577,7 +588,7 @@ impl Answer {
 impl Kept {
     fn result(&self) -> Result<FlagResolution, FireweaveError> {
         match self {
-            Kept::Result(Some(result)) => Ok(result.clone()),
+            Kept::Result(Some(result)) => Ok(FlagResolution::clone(result)),
             _ => Err(FireweaveError::flag_not_found(false)),
         }
     }
@@ -660,30 +671,55 @@ impl State {
     }
 
     /// The results that `list` names; `None` when one of them was evicted.
-    fn listed(&self, target: &Arc<str>, list: &Entry) -> Option<TargetResults> {
+    fn listed(&self, target: &Arc<str>, list: &Entry) -> Option<Vec<(String, Kept)>> {
         let Kept::List(keys) = &list.kept else {
             return None;
         };
-        let mut all = TargetResults::failed(FireweaveError::flag_not_found(false));
-        for key in keys {
-            let result = self.entry(target, key)?.kept.result();
-            all.results.insert(key.clone(), result);
-        }
-        Some(all)
+        let entries = &self.targets.get(target)?.entries;
+        keys.iter()
+            .map(|key| Some((key.clone(), entries.get(key)?.kept.clone())))
+            .collect()
     }
 }
 
-/// The target with its attributes and groups. The keys of a JSON object are
-/// sorted.
+/// The target with its attributes and groups.
 fn target_id(context: &EvaluationContext) -> Arc<str> {
-    context.to_json().to_string().into()
+    let mut id = JsonValue::from(context.targeting_key.clone()).to_string();
+    write_sorted(&context.attributes, &mut id);
+    id.into()
+}
+
+/// Like JSON, with the keys sorted at each level. A `Map` does that by itself
+/// only while no crate of the app turns on `serde_json/preserve_order`.
+fn write_sorted(object: &Map<String, JsonValue>, out: &mut String) {
+    let mut fields: Vec<_> = object.iter().collect();
+    fields.sort_unstable_by_key(|(key, _)| *key);
+    out.push('{');
+    for (key, value) in fields {
+        out.push_str(&JsonValue::from(key.as_str()).to_string());
+        out.push(':');
+        write_value(value, out);
+    }
+    out.push('}');
+}
+
+fn write_value(value: &JsonValue, out: &mut String) {
+    match value {
+        JsonValue::Object(object) => write_sorted(object, out),
+        JsonValue::Array(items) => {
+            out.push('[');
+            items.iter().for_each(|item| write_value(item, out));
+            out.push(']');
+        }
+        plain => out.push_str(&plain.to_string()),
+    }
+    out.push(',');
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::domain::result_options::{CacheOptions, ResultOptions};
-    use crate::domain::types::JsonValue;
     use std::sync::mpsc::{channel, Receiver, Sender};
     use std::thread::{self, JoinHandle};
 
@@ -723,7 +759,7 @@ mod tests {
             value: JsonValue::from(value),
             ..Default::default()
         };
-        let decisions = Some(vec![(key.to_string(), Some(result))]);
+        let decisions = Some(vec![(key.to_string(), Some(Arc::new(result)))]);
         Box::new(move || {
             Ok(Answer {
                 decisions,
