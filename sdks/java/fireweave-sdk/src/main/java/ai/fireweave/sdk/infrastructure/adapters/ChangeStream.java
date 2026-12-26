@@ -124,7 +124,7 @@ public final class ChangeStream implements AutoCloseable {
         connection = c;
         after(SILENCE_MS, c::end);
         try {
-            // No HttpRequest.timeout: from Java 26 on it would also end a good stream.
+            // No HttpRequest.timeout: a newer Java can count the body too, and would end a good stream.
             HttpRequest request = HttpRequest.newBuilder()
                     .uri(URI.create(url))
                     .header("Content-Type", "application/json")
