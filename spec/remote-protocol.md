@@ -100,8 +100,8 @@ No `keys` means that all control points can be different. The server ends a stre
 
 | Answer | The SDK opens the stream again |
 | --- | --- |
-| the stream ends, or 503 `SERVER_STOPPING` | after a random time from 0 to 20 seconds, never at once |
-| 503 `STREAM_NOT_AVAILABLE` or `STREAM_LIMIT_REACHED`, 502, any other failure | after a random time from 1 to 5 minutes |
+| a stream that was open for 30 seconds or more ends, or 503 `SERVER_STOPPING` | after a random time from 0 to 20 seconds, never at once |
+| 503 `STREAM_NOT_AVAILABLE` or `STREAM_LIMIT_REACHED`, 502, no byte in 30 seconds, an end before 30 seconds, any other failure | after a random time from 1 to 5 minutes |
 | 400, 401, 404 | not again |
 
 Without a stream the SDK works as before. Rules: [`result-cache.md`](./result-cache.md) section 8.

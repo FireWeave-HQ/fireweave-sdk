@@ -50,6 +50,17 @@
           }
         },
         {
+          "do": "advance",
+          "ms": 20000
+        },
+        {
+          "do": "stream-heartbeat"
+        },
+        {
+          "do": "advance",
+          "ms": 10000
+        },
+        {
           "do": "answer",
           "status": 200,
           "decisions": {

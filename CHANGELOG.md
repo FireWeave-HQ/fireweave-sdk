@@ -12,16 +12,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Changed — a failed call gives the last known result, not the default ([ADR-0015](docs/adr/0015-result-cache-and-stream.md))
 
-- This change needs no option. When a call to fw-server fails (no answer, a timeout, 403, 404, 429, a 5xx or an HTML page), a read gives the last known result of this target and control point, with the reason `STALE`, for at most 24 hours. Before, a server SDK gave the default of the code, so a short outage moved every user back at once. A control point without an earlier result still gives the default with `ERROR`. In a server SDK a 401 deletes all results.
+- This change needs no option. When a call to fw-server fails (no answer, a timeout, a status that is not 2xx except 400 and 401, an HTML page, or an answer that says nothing about the control point), a read gives the last known result of this target and control point, with the reason `STALE`, for at most 24 hours. Before, a server SDK gave the default of the code, so a short outage moved every user back at once. A control point without an earlier result still gives the default with `ERROR`. In a server SDK a 401 deletes all results.
 - To get the default sooner, set `cache.maxAge`, or `cache.maxAgeFor` for one control point (1 minute or more).
 - While the calls succeed, nothing changes: the same results and the same number of calls.
 
 ### Added — results in memory and `forTarget` ([spec/result-cache.md](spec/result-cache.md))
 
-- `refreshInterval` (Node `refreshIntervalMs`): a server reads a result from memory for this time, 30 seconds to 24 hours. The default is 0: one call for each read, as before.
+- `refreshInterval` (Node `refreshIntervalMs`): a server reads a result from memory for this time, 30 seconds to 24 hours, and less than `cache.maxAge`. The default is 0: one call for each read, as before.
 - `controlPoints.forTarget(context)`: all control points of one target with one call. Its reads answer at once, and their values do not change.
 - `stream: true` (off by default): one connection to fw-server that announces each change. A server SDK then reads from memory for 30 seconds, or for the `refreshInterval` that you set, and reads the new result about 1 second after the change. When fw-server has no stream for the project, the SDK writes one log line and works with `refreshInterval` alone.
-- `cache`: `maxAge`, `maxAgeFor`, `maxEntries` (10,000) and `maxBytes` (10 MB) limit the results in memory.
+- `cache`: `maxAge`, `maxAgeFor`, `maxEntries` (10,000: 50 users with 200 control points each) and `maxBytes` (10 MB) limit the results in memory.
 
 ### Deprecated — exposures and signals: no SDK sends them any more
 

@@ -130,11 +130,13 @@
       ]
     },
     {
-      "name": "a-new-result-can-be-older-than-max-age",
+      "name": "a-new-result-can-be-older-than-its-max-age",
       "options": {
         "refreshIntervalMs": 3600000,
         "cache": {
-          "maxAgeMs": 60000
+          "maxAgeForMs": {
+            "a": 60000
+          }
         }
       },
       "steps": [

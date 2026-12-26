@@ -4,7 +4,8 @@
   "suite": "cache",
   "description": "A value outside the limits is a Configuration error at start.",
   "rules": [
-    "RC-10"
+    "RC-10",
+    "RC-30"
   ],
   "profile": "server",
   "provisional": false,
@@ -91,6 +92,35 @@
         "errorKind": "Configuration",
         "mentions": [
           "maxAgeFor"
+        ]
+      },
+      "steps": []
+    },
+    {
+      "name": "refresh-as-long-as-max-age",
+      "options": {
+        "refreshIntervalMs": 3600000,
+        "cache": {
+          "maxAgeMs": 3600000
+        }
+      },
+      "expectStart": {
+        "errorKind": "Configuration",
+        "mentions": [
+          "maxAge"
+        ]
+      },
+      "steps": []
+    },
+    {
+      "name": "refresh-as-long-as-the-default-max-age",
+      "options": {
+        "refreshIntervalMs": 86400000
+      },
+      "expectStart": {
+        "errorKind": "Configuration",
+        "mentions": [
+          "maxAge"
         ]
       },
       "steps": []

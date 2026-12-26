@@ -15,7 +15,10 @@ also pass on the code before the cache.
 
 [`cache-fixture.schema.json`](./cache-fixture.schema.json) is closed: unknown fields are refused.
 
-- `profile`: `server` for Node, Python, Go, Java and Rust; `client` for web, Dart and Swift.
+- `profile`: `server` for Node, Python, Go, Java and Rust; `client` for web, Dart and Swift. Dart and
+  Swift run the client fixtures with their app profile, and with their server profile and its own default
+  of 30 seconds, except `client-unchanged-3.1`, `client-stream-timer` and `client-interval-and-max-age`
+  (a `Configuration` error there).
 - `cases[]`: each case runs against a new SDK with its own `options` (canonical names, times in
   milliseconds; the runner uses the names and types of its language).
 - `random`: the number (0 to 1) that every random time of the case uses. The runner replaces the
@@ -28,12 +31,12 @@ also pass on the code before the cache.
 
 | `do` | Meaning |
 | --- | --- |
-| `answer` | From now on fw-server answers evaluate like this. `decisions` maps a control point to its value: `found: true`, `enabled: true`, `reason: TARGETING_MATCH`. A key that was asked and is not there gets `found: false`; without keys the answer has only `decisions`. `status` without `decisions` is a refusal. `html` is a 200 with an HTML page. `networkError` is no answer. With `targetingKey` it is only for that target. |
+| `answer` | From now on fw-server answers evaluate like this. `decisions` maps a control point to its value: `found: true`, `enabled: true`, `reason: TARGETING_MATCH`. A key that was asked and is not there gets `found: false`; without keys the answer has only `decisions`. `status` without `decisions` is a refusal. `html` is a 200 with an HTML page. `networkError` is no answer. `quotaLimited` puts that field into the answer. `body` is a 200 with exactly this JSON. With `targetingKey` it is only for that target. |
 | `read` | One read with the details form. `times` repeats it; `together` starts all at the same time. `on` reads from the `forTarget` result of that name, without a call. A client fixture has no `context`. |
 | `forTarget` | Keep the result under the name `as`. With `times`, keep the last. |
 | `load` | Client only: the first one starts the SDK for this target, a later one loads again. |
 | `advance` | Move the clock, run the timers that are due, and wait until the SDK is idle. |
-| `stream-answer` | From now on fw-server answers a stream request like this. Without this step: a 200 stream with one comment line at once. |
+| `stream-answer` | From now on fw-server answers a stream request like this. Without this step: a 200 stream with one comment line at once. `silent` is a 200 with the headers of a stream and no byte. |
 | `stream-message` | Send one `event: change`. |
 | `stream-heartbeat` | Send one comment line. |
 | `stream-end` | End the open stream. |

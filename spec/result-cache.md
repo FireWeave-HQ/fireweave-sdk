@@ -18,6 +18,9 @@ Two groups of SDKs keep results in different ways:
 | **server** | Node, Python, Go, Java, Rust | many targets | at a read; there is no timer |
 | **client** | web, Dart, Swift (also Dart and Swift on a server) | one target | at a load (start, `identify`, `reset`), and at a timer |
 
+This document says **app** for the web SDK and the app profiles of Dart and Swift. The server profiles of
+Dart and Swift are client SDKs here too, with their own default of 30 seconds.
+
 ## 1. The compatibility promise of a minor version
 
 An app that updates from 3.1 and changes no code gets the following.
@@ -28,8 +31,8 @@ An app that updates from 3.1 and changes no code gets the following.
 - **[RC-2]** Every new behaviour comes from a new option or a new function. `refreshInterval` is, by
   default, what 3.1 does: `0` in a server SDK, no timer on the web and in an app, 30 seconds in Dart and
   Swift on a server. `stream` is off by default.
-- **[RC-3]** One change needs no option (RC-29 is the other): a call that **fails** (section 3) gives the last known
-  result with the reason `STALE`, while that result is younger than `maxAge` (24 hours by default).
+- **[RC-3]** One change needs no option (RC-29 is the other): a call that **fails** (section 3) gives the last
+  known result with the reason `STALE`, while that result is younger than `maxAge` (24 hours by default).
   3.1 gave the default with `ERROR` on a server, and gave `STALE` without an end in a client.
 - **[RC-4]** There is no new error kind: the 15 kinds of `errors.schema.json` stay. When the last known
   result is too old, the read gives the default with the reason `ERROR` and the kind of the call that
@@ -49,7 +52,11 @@ An app that updates from 3.1 and changes no code gets the following.
   holds for a last known result and for `forTarget`. Only the control point engine gives json values, and
   no project had one before this version, so no result of an existing app changes.
 - **[RC-9]** Public types stay usable. A new field is optional. A new method of an interface that a
-  customer can implement has a default body, or is in a second, optional interface.
+  customer can implement has a default body, or is in a second, optional interface. A type that a customer
+  can write by hand as a fake in a test does not change either: the new function goes into a wider type
+  (Node: `fw` is a `FireweaveServerStart`; `FireweaveStart` and `ControlPoints` stay as in 3.1). In Rust
+  `StartOptions` is not `non_exhaustive`, so a new field breaks a full struct literal: it gets none. A new
+  function takes a second, `#[non_exhaustive]` struct with the options of section 2; `start` stays.
 
 ## 2. Options
 
@@ -58,29 +65,46 @@ The customer sets them at start. Names follow each language (`refreshIntervalMs`
 
 | Option | Sets | Default | Limits |
 | --- | --- | --- | --- |
-| `refreshInterval` | how long a result is new | see RC-2; 30 seconds in a server SDK with `stream` | 30 seconds to 24 hours, or `0` |
-| `stream` | one connection that announces each change (section 7) | off | |
+| `refreshInterval` | how long a result is new | see RC-2. With `stream`: 30 seconds on a server, 5 minutes in an app | 30 seconds to 24 hours and less than `maxAge`, or `0` |
+| `stream` | one connection that announces each change (section 8) | off | |
 | `cache.maxAge` | how long a result is used after a failed call | 24 hours | 1 minute to 30 days |
 | `cache.maxAgeFor` | another `maxAge` for one control point | none | those of `maxAge` |
-| `cache.maxEntries` | number of results in memory; server SDKs only | 10,000 | 1 or more |
+| `cache.maxEntries` | number of results in memory; server SDKs only | 10,000: that is 50 users with 200 control points each | 1 or more |
 | `cache.maxBytes` | size of the results | 10 MB (10,000,000) on a server, 1 MB (1,000,000) in an app | 1 or more |
 
 - **[RC-10]** A value outside the limits is a `Configuration` error at start in a server profile. The
   message names the option. In an app it is one log line, and the default applies.
+- **[RC-30]** `refreshInterval` must be less than `maxAge`, also less than the default `maxAge`: else a result
+  is too old at its first failed refresh. In a server profile it is a `Configuration` error, in an app one
+  log line and the default `maxAge`. `maxAgeFor` can be shorter than `refreshInterval`: a result that is
+  still new is given without a look at `maxAge` or `maxAgeFor`.
+
+With `stream` in an app the timer is there for a message that got lost: without it the app would keep the
+old result without an end.
 
 ## 3. What is a failed call
 
-- **[RC-11]** A call **fails** when it gives no results: no answer, a timeout, 403, 404, 429, a 5xx, or a
-  200 that is not valid JSON (an HTML page of a proxy).
+- **[RC-11]** A call **fails** when it gives no results:
+  - no answer or a timeout;
+  - each status that is not 2xx, except 400 and 401. So also a 3xx, 403, 404, 413, 422, 429 and each 5xx;
+  - a 2xx that is not valid JSON (an HTML page of a proxy);
+  - a 2xx that says nothing about the control point: no `decisions` list, or a list without the key that
+    was asked;
+  - `found: false` in an answer with `quotaLimited: true`.
+
+  Such an answer never replaces or deletes a last known result. Without one the read gives exactly what 3.1
+  gives for this answer (for the last two: `ControlPointNotFound`). In the call for all control points a
+  missing key is a failure only with `quotaLimited: true`; without it the control point does not exist.
 - **[RC-12]** In a server SDK a **401** is not a failed call: the key is wrong or a person revoked it. The SDK
   deletes all its results. The read gives the default with `ERROR` and `Authentication`. A client SDK does
   what 3.1 does (RC-1): it keeps its results and gives them with `STALE`, as after a failed call.
 - **[RC-13]** A **400** is about one bad target, not about the network. The read gives the default with
-  `ERROR`. It changes nothing for other targets.
+  `ERROR`. It changes nothing for other targets. An SDK that maps a 400 to `BackendUnavailable` keeps this
+  kind, but it must keep the status in its own error, so that the cache can see it.
 
-An answer that says that a control point does not exist (`found: false`, or the key is not in the
-answer) **is** a result. It replaces the previous one, so a later failure does not bring back the
-value of a removed control point.
+An answer that says that a control point does not exist (`found: false` without `quotaLimited`) **is** a
+result. It replaces the previous one, so a later failure does not bring back the value of a removed control
+point. `found: true` is always a result.
 
 ## 4. A read in a server SDK
 
@@ -90,10 +114,8 @@ control point:
 
 1. **New.** `refreshInterval` is more than 0, the result is younger than `refreshInterval`, and no
    stream message named it since its call started: give it, with its own reason. No call. **[RC-14]**
-2. **Waiting after a failure.** `refreshInterval` is more than 0, there is a result, and a call for any
-   target failed less than 30 seconds ago (the shortest `refreshInterval`): give the last known result (step 5). No call. The
-   first call that succeeds ends the wait. A target without a result is not held back: it goes to
-   step 3. **[RC-15]**
+2. **Waiting after a failure.** `refreshInterval` is more than 0, there is a result, and all targets or this
+   target wait: give the last known result (step 5). No call. **[RC-15]**, see below.
 3. **Call.** Ask fw-server for this control point. When `refreshInterval` is more than 0, reads of the
    same result at the same time share one call. A read with its own cancel signal does not share. A read
    does not join a call that started before a stream message about it. **[RC-16]**
@@ -104,10 +126,27 @@ control point:
    default (RC-4). There is none, or it says "not found": give the default with the error of the call.
    Only a failure looks at `maxAge`: when the call succeeds, an old result is simply replaced. **[RC-18]**
 
-A cancel by the caller ends the call of that caller only. It does not start the wait of step 2.
+A cancel by the caller ends the call of that caller only. It starts no wait.
 
-The time of a result starts when its answer arrives. Use a clock that does not jump. A caller can change
-an object that it got without a change to the cache.
+**The wait of step 2 [RC-15].** It lasts 30 seconds. "Target" is the target with its attributes and groups:
+200 control points of one target that fail together are one failure.
+
+- Only a failed call for a target that **has** a result starts a wait. A target without one calls at each
+  read, as in 3.1, and holds back nobody.
+- The first failure of a target holds back **all** targets, because it can be an outage. So an outage is one
+  failed call, and then no call for 30 seconds for any result that is there.
+- When the previous call of the same target also failed, the target is the problem: only **it** waits.
+  This wait goes on while other targets succeed. A success of the target itself ends it.
+- A call that succeeds ends the wait of all targets.
+- An active wait of all is not started again and not made longer. A wait of one target is not made longer.
+- A stream message, or a stream that opens, ends each wait.
+
+The time of a result starts when its answer arrives. On a server a monotonic clock is enough. In an app the
+clock must also count while the device sleeps: `ContinuousClock` in Swift. Dart has no such clock: use the
+wall clock, and an age below zero counts as old. A caller can change an object that it got without a
+change to the cache.
+
+After a fork (Python) the child gets a new lock, an empty cache and its own stream.
 
 A property that `identify` or `registerTarget` changes has an effect at the next refresh.
 
@@ -123,7 +162,9 @@ once, from this one answer.
   target, or the default with the error of the call. With a bad context they give `InvalidContext`.
 - **[RC-21]** Its results go into the same cache, one for each control point. With a `refreshInterval`, a
   second `forTarget` and a single read of the same target use them without a call. A control point that
-  is not in the answer is removed from the cache.
+  is not in the answer is removed from the cache, but not with `quotaLimited: true` (RC-11).
+- **[RC-31]** `forTarget` does not read all results of the cache. Keep the control points of each target in an
+  index: with 200 calls a second and 10,000 results a full scan is one processor core.
 
 In local mode the reads answer as local mode does.
 
@@ -142,13 +183,28 @@ Results in a server SDK are only in memory. After a restart the cache is empty.
 - **[RC-24]** A read answers at once from the results of the one target. It never makes a call.
 - **[RC-25]** After a failed load the reads give the last known results with `STALE`, until `maxAge`. The
   next load that succeeds replaces them.
-- **[RC-26]** With a `refreshInterval`, the SDK loads again at each interval. An app does this only while
-  a person can see it, and once when it comes back. After a failure it tries again at the next interval,
-  or at once when the network is back.
+- **[RC-26]** With a `refreshInterval`, the SDK loads again at each interval. After a failure it tries again
+  at the next interval, or at once when the network is back. The wait of section 4 is not for a client.
+- **[RC-32]** An app loads at a timer only while a person can see it, and closes the stream while nobody can.
+  When it comes back it loads one time and opens the stream. How the SDK knows it:
+  - web: `visibilitychange` for the screen, `online` for the network;
+  - Swift: the notifications of UIKit or AppKit, and `NWPathMonitor`, where the platform has them;
+  - Dart does not know Flutter: the app calls `setForeground(bool)` and `networkAvailable()`.
+
+  This holds only with a `refreshInterval` or with `stream`. Without them an app loads as in 3.1.
 - **[RC-27]** `onChange` gives the keys of the control points with a different value. The same values
   after a refresh are not a change.
 - **[RC-28]** `reset()` deletes the results. When the target changes during a load, the answer
   for the previous target is dropped.
+- **[RC-33]** A client SDK can keep its results on the device, so that an app that starts without a network
+  gives last known results. It does this only where the app already lets it store something:
+  - web: only with `persistence: 'localStorage'`, where the identity is; never with `'memory'`;
+  - Swift: only in the app profile, and only with its persistent setting (`.userDefaults`);
+  - Dart: only with a `resultStore` that the app gives.
+
+  A record is for one key, url, environment and target. `reset`, `forget` and another target delete it. A
+  record larger than `maxBytes` is not stored; the results stay in memory, with one log line. After a start
+  without a network the reads give the stored results with `STALE`, until `maxAge`. This is a part of RC-3.
 
 ## 8. The stream
 
@@ -163,18 +219,25 @@ announces the **names** of the control points that changed, never a value.
 - **[ST-3]** A server SDK asks at the next read of such a result, for each target, and does not use
   `spreadMs`. The old result stays until there is an answer, so a failed call gives it with `STALE`. A
   client SDK loads these keys after a random time from 0 to `spreadMs`; the answer replaces only them.
-- **[ST-4]** Each time a stream opens, all results are not new any more: the SDK possibly missed a message.
-  A message, or an open stream, also ends the wait of section 4, step 2.
-- **[ST-5]** After a stream ends, the SDK opens it again after a random time from 0 to 20 seconds, never at
-  once. It does the same after a 503 with the error `SERVER_STOPPING`.
-- **[ST-6]** 30 seconds without a byte (two missed heartbeats) end the stream.
-- **[ST-7]** When it cannot open a stream (no answer, any other 5xx or 4xx, an HTML page), the SDK tries
-  again after a random time from 1 to 5 minutes. After a 400, 401 or 404 it does not try again. In a
-  server SDK a 401 also deletes all results (RC-12).
+- **[ST-4]** A stream is **open** at its first byte, not at its headers: fw-server sends a comment line at once,
+  and a proxy can hold the data back. When a stream opens, a server SDK treats all results as not new, because
+  it possibly missed a message; this also ends each wait of section 4. A client SDK loads nothing at the
+  first opening after a load that succeeded. At each later opening it loads one time.
+- **[ST-5]** After a stream that was open for 30 seconds or more ends, the SDK opens it again after a random
+  time from 0 to 20 seconds, never at once. It does the same after a 503 with the error `SERVER_STOPPING`.
+- **[ST-6]** 30 seconds without a byte (two missed heartbeats) end the stream, also before the first byte.
+- **[ST-7]** A stream is **not available** when there is no answer, any other 5xx or 4xx, an HTML page or
+  anything else that is not a stream, no first byte in 30 seconds, or an end less than 30 seconds after the
+  first byte. The SDK tries again after a random time from 1 to 5 minutes. So a proxy that ends each stream
+  at once does not make the SDK ask for all results again and again. After a 400, 401 or 404 it does not try
+  again. In a server SDK a 401 also deletes all results (RC-12).
 - **[ST-8]** Without a stream everything else works as before, with one log line for the life of the
   process. An old fw-server (404) and an organization without the control point engine (503) are such
-  cases. The state of the SDK does not change.
-- **[ST-9]** Shutdown closes the stream. An open stream does not change `status`.
+  cases. The state of the SDK does not change. No error of a transport or of a log function can end the
+  process from the stream.
+- **[ST-9]** Shutdown closes the stream. An open stream does not change `status`. The stream has no total time
+  limit, and it does not use a connection of the pool that the evaluate calls use.
 - **[ST-10]** In a server SDK, `stream` without a `refreshInterval` sets it to 30 seconds. With an explicit `0`
   there is no result to refresh: the SDK opens no stream and writes one log line that names
-  `refreshInterval`.
+  `refreshInterval`. In an app, `stream` without a `refreshInterval` sets a timer of 5 minutes. Dart and Swift
+  accept `0` with `stream`: there is then no timer, only messages.

@@ -97,6 +97,8 @@
             "status": { "type": "integer" },
             "decisions": { "type": "object" },
             "targetingKey": { "type": "string" },
+            "body": {},
+            "quotaLimited": { "const": true },
             "html": { "const": true },
             "networkError": { "const": true }
           }
@@ -150,7 +152,8 @@
             "do": { "const": "stream-answer" },
             "status": { "type": "integer" },
             "error": { "type": "string" },
-            "html": { "const": true }
+            "html": { "const": true },
+            "silent": { "const": true }
           }
         },
         {
@@ -163,7 +166,7 @@
           "type": "object",
           "additionalProperties": false,
           "required": ["do"],
-          "properties": { "do": { "enum": ["stream-heartbeat", "stream-end"] } }
+          "properties": { "do": { "enum": ["stream-heartbeat", "stream-end"] }, "expect": { "$ref": "#/$defs/expect" } }
         }
       ]
     }
