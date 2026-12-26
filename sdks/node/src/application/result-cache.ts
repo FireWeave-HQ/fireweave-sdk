@@ -26,6 +26,12 @@ const NOT_A_FAILED_CALL: ReadonlySet<FireweaveErrorKind> = new Set([
   'UnsupportedCapability',
 ]);
 
+/** No status came back, so the failure is about the server. Every other failure is about its control point. */
+const NO_ANSWER: ReadonlySet<FireweaveErrorKind> = new Set(['Timeout', 'Network']);
+
+/** The place of the server beside the control points in the state of the waits. It is no valid control point key. */
+const SERVER = '\u0000';
+
 interface Entry {
   /** The result as JSON, so a caller that changes its object cannot change the cache. */
   readonly json: string;
@@ -45,7 +51,7 @@ interface Wait {
   readonly asks?: string;
 }
 
-/** One control point whose calls fail (RC-15): a first failure, and no success since. */
+/** The server that gives no answer, or one control point whose calls fail (RC-15): a first failure, and no success since. */
 interface Outage {
   /** The wait of all targets, after the first failure of a second target. */
   wait?: Wait;
@@ -78,9 +84,9 @@ export class ResultCache {
   private changedAll = 0;
   private changedAny = 0;
   private cleared = 0;
-  /** By control point; the empty key is the call for all control points. Only those with an open failure. */
+  /** By control point, or SERVER; the empty key is the call for all control points. Only those with an open failure. */
   private readonly outages = new Map<string, Outage>();
-  /** By result: the wait of the one target. It stays when it is over, until a success: its last call failed. */
+  /** By target and control point or SERVER: the wait of the one target. It stays when it is over, until a success: its last call failed. */
   private readonly ownWaits = new Map<string, Wait>();
 
   constructor(adapter: BackendAdapter, options: ResultOptions = {}) {
@@ -180,21 +186,27 @@ export class ResultCache {
   }
 
   /**
-   * RC-15: the error behind the wait of all targets for this control point, or
-   * of this one target. When the wait is over with no success, this read asks
-   * fw-server, and the wait starts again for the others: they do not all hang
-   * on a server that is still down.
+   * RC-15: the error behind a wait for the server or for this control point, of
+   * all targets or of this one. When a wait is over with no success, this read
+   * asks fw-server, and the wait starts again for the others: they do not all
+   * hang on a server that is still down.
    */
   private waiting(target: string, key: string): FireweaveError | undefined {
     if (this.refreshIntervalMs === 0) return undefined;
-    const outage = this.outages.get(key);
-    if (outage?.wait !== undefined && this.isActive(outage.wait)) return outage.wait.error;
-    const own = this.ownWaits.get(target + key);
-    if (own !== undefined && this.isActive(own)) return own.error;
-    const again = { at: performance.now(), since: ++this.counter };
-    // A target that failed itself asks only for itself: it is no proof for the others.
-    if (own !== undefined) this.ownWaits.set(target + key, { ...own, ...again });
-    else if (outage?.wait !== undefined) outage.wait = { ...outage.wait, ...again, asks: target };
+    const places = [SERVER, key];
+    for (const place of places) {
+      for (const wait of [this.outages.get(place)?.wait, this.ownWaits.get(target + place)]) {
+        if (wait !== undefined && this.isActive(wait)) return wait.error;
+      }
+    }
+    for (const place of places) {
+      const own = this.ownWaits.get(target + place);
+      const outage = this.outages.get(place);
+      const again = { at: performance.now(), since: ++this.counter };
+      // A target that failed itself asks only for itself: it is no proof for the others.
+      if (own !== undefined) this.ownWaits.set(target + place, { ...own, ...again });
+      else if (outage?.wait !== undefined) outage.wait = { ...outage.wait, ...again, asks: target };
+    }
     return undefined;
   }
 
@@ -204,8 +216,12 @@ export class ResultCache {
 
   /** Other targets that failed go on waiting alone. */
   private succeeded(target: string, key: string): void {
-    this.outages.delete(key);
-    this.ownWaits.delete(target + key);
+    for (const place of [SERVER, key]) this.good(target, place);
+  }
+
+  private good(target: string, place: string): void {
+    this.outages.delete(place);
+    this.ownWaits.delete(target + place);
   }
 
   /** RC-16: with a refresh interval, the same question at the same time is one call. */
@@ -264,7 +280,9 @@ export class ResultCache {
   private forget(target: string, key: string): void {
     this.ownWaits.delete(target + key);
     const keys = this.targets.get(target);
-    if (keys?.delete(key) && keys.size === 0) this.targets.delete(target);
+    if (!keys?.delete(key) || keys.size > 0) return;
+    this.targets.delete(target);
+    this.ownWaits.delete(target + SERVER);
   }
 
   /** The control points of a target in the cache, without its list. */
@@ -275,9 +293,10 @@ export class ResultCache {
   /**
    * The error of a failed call, noted for the wait. Any other error is thrown.
    *
-   * The target waits alone for this control point. When it is the second target
-   * that fails for the first time with no success in between, it is an outage
-   * and all targets wait. A target that keeps failing does not count again.
+   * No answer is about the server, any other failure about the control point.
+   * There the target waits alone. When it is the second target that fails for
+   * the first time with no success in between, it is an outage and all targets
+   * wait. A target that keeps failing does not count again.
    */
   private failed(target: string, key: string, reason: unknown, signal?: AbortSignal): FireweaveError {
     const error = isFireweaveError(reason) ? reason : new FireweaveError('Internal', { cause: reason });
@@ -285,19 +304,28 @@ export class ResultCache {
       this.clear();
       throw error;
     }
-    const id = target + key;
-    const own = this.ownWaits.get(id);
-    const outage = this.outages.get(key);
+    const noCall = NOT_A_FAILED_CALL.has(error.kind);
+    const noAnswer = NO_ANSWER.has(error.kind);
+    // An answer, also a bad one, says that the server is there.
+    if (!noCall && !noAnswer) this.good(target, SERVER);
+    const known = this.entries.has(target + key);
     const wait = { at: performance.now(), since: ++this.counter, error };
-    // The read that asked for all had no success, however it ended: it must not ask first again.
-    const asked = outage?.wait?.asks === target && own === undefined && this.entries.has(id);
-    if (asked) this.ownWaits.set(id, wait);
-    if (NOT_A_FAILED_CALL.has(error.kind) || (error.cause as { status?: number } | undefined)?.status === 400) throw error;
-    if (asked || signal?.aborted === true || !this.entries.has(id) || (own !== undefined && this.isActive(own))) return error;
+    const place = noAnswer ? SERVER : key;
+    let asked = false;
+    for (const p of [SERVER, key]) {
+      // The read that asked for all had no success, however it ended: it must not ask first again.
+      if (!known || this.outages.get(p)?.wait?.asks !== target || this.ownWaits.has(target + p)) continue;
+      this.ownWaits.set(target + p, wait);
+      asked ||= p === place;
+    }
+    if (noCall || (error.cause as { status?: number } | undefined)?.status === 400) throw error;
+    const own = this.ownWaits.get(target + place);
+    if (asked || signal?.aborted === true || !known || (own !== undefined && this.isActive(own))) return error;
     // Calls that were on their way when all began to wait say nothing new.
+    const outage = this.outages.get(place);
     if (outage?.wait !== undefined && this.isActive(outage.wait)) return error;
-    this.outages.set(key, outage === undefined ? {} : { wait });
-    this.ownWaits.set(id, wait);
+    this.outages.set(place, outage === undefined ? {} : { wait });
+    this.ownWaits.set(target + place, wait);
     return error;
   }
 

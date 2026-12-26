@@ -28,6 +28,7 @@ interface Answer {
   quotaLimited?: true;
   silent?: true;
   hang?: true;
+  timeout?: true;
   error?: string;
 }
 interface Step extends Answer {
@@ -85,6 +86,7 @@ class FakeServer {
     if (answer?.hang) {
       return new Promise((_, reject) => init!.signal!.addEventListener('abort', () => reject(init!.signal!.reason)));
     }
+    if (answer?.timeout) throw Object.assign(new Error('aborted'), { name: 'AbortError' });
     if (answer?.networkError) throw new TypeError('fetch failed');
     if (answer?.html) return new Response('<html></html>');
     if (answer?.body !== undefined) return Response.json(answer.body);
