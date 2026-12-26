@@ -18,10 +18,9 @@ import {
 } from '../index.js';
 import { currentStatus, ensureClient, instanceKeyFor, shutdownSlot, slot, warnOnce, type FireweaveStatus } from './state.js';
 
-/** The same nine read methods as the core client's controlPoints, and forTarget. */
+/** The same nine read methods as the core client's controlPoints. */
 export type ControlPoints = Pick<
   ControlPointsApi,
-  | 'forTarget'
   | 'evaluate'
   | 'getBooleanValue'
   | 'getStringValue'
@@ -32,6 +31,9 @@ export type ControlPoints = Pick<
   | 'getNumberDetails'
   | 'getObjectDetails'
 >;
+
+/** `fw.controlPoints`: the nine read methods, and forTarget. A type of its own, so a fake of `ControlPoints` stays valid. */
+export type ServerControlPoints = ControlPoints & Pick<ControlPointsApi, 'forTarget'>;
 
 export interface IdentifyOptions {
   /** Defaults to 'user'. */
@@ -52,6 +54,12 @@ export interface FireweaveStart {
   client(): Promise<FireweaveClient>;
   /** Flush and close. A later start() begins fresh. */
   shutdown(): Promise<void>;
+}
+
+/** The type of `fw`. */
+export interface FireweaveServerStart extends FireweaveStart {
+  /** Also `await fw.controlPoints.forTarget({ targetingKey })`: all control points of one target with one call. */
+  readonly controlPoints: ServerControlPoints;
 }
 
 const startFailure = (): FireweaveError =>
@@ -87,7 +95,7 @@ async function read<T>(controlPointKey: string, fallback: () => T, run: (client:
   return run(client);
 }
 
-const controlPoints: ControlPoints = {
+const controlPoints: ServerControlPoints = {
   async forTarget(context: ContextInput): Promise<TargetControlPoints> {
     const client = await ensureClient();
     // An older copy of this package can own the client: it has no forTarget.
@@ -121,7 +129,7 @@ const controlPoints: ControlPoints = {
     read(controlPointKey, () => errorDecision(controlPointKey, defaultValue), (c) => c.controlPoints.getObjectDetails(controlPointKey, defaultValue, context)),
 };
 
-export const fw: FireweaveStart = Object.freeze({
+export const fw: FireweaveServerStart = Object.freeze({
   controlPoints: Object.freeze(controlPoints),
   async identify(targetingKey: string, properties?: Record<string, JsonValue>, options: IdentifyOptions = {}): Promise<RegisterTargetResult> {
     const client = await ensureClient();

@@ -185,7 +185,7 @@ export class FireweaveRemoteAdapter implements BackendAdapter {
     const response = await this.requestDecisions(context, options, controlPointKey);
     const item = response.decisions?.find((d) => d.controlPointKey === controlPointKey);
     if (item === undefined) {
-      const missing: AdapterResolution = { found: false };
+      const missing: AdapterResolution = { found: false, missing: true };
       if (response.quotaLimited === true) missing.quotaLimited = true;
       return missing;
     }

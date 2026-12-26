@@ -24,6 +24,9 @@ interface Answer {
   targetingKey?: string;
   html?: true;
   networkError?: true;
+  body?: JsonValue;
+  quotaLimited?: true;
+  silent?: true;
   error?: string;
 }
 interface Step extends Answer {
@@ -77,6 +80,7 @@ class FakeServer {
     const answer = this.answers.get(body.targetingKey) ?? this.answers.get(undefined);
     if (answer?.networkError) throw new TypeError('fetch failed');
     if (answer?.html) return new Response('<html></html>');
+    if (answer?.body !== undefined) return Response.json(answer.body);
     const known = answer?.decisions;
     if (known === undefined) return Response.json({ ok: false }, { status: answer?.status ?? 500 });
     const decisions = (body.controlPointKeys ?? Object.keys(known)).map((controlPointKey) =>
@@ -84,7 +88,7 @@ class FakeServer {
         ? { controlPointKey, value: known[controlPointKey], reason: 'TARGETING_MATCH', found: true, enabled: true }
         : { controlPointKey, value: null, reason: 'ERROR', found: false },
     );
-    return Response.json({ decisions });
+    return Response.json({ decisions, ...(answer?.quotaLimited ? { quotaLimited: true } : {}) });
   };
 
   private stream(signal: AbortSignal | undefined): Response {
@@ -95,7 +99,7 @@ class FakeServer {
     const body = new ReadableStream<Uint8Array>({
       start: (controller) => {
         this.open = controller;
-        controller.enqueue(encoder.encode(': ok\n\n'));
+        if (!this.streamAnswer.silent) controller.enqueue(encoder.encode(': ok\n\n'));
         signal?.addEventListener('abort', () => controller.error(signal.reason));
       },
     });

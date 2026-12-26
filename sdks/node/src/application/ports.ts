@@ -53,6 +53,8 @@ export interface AdapterResolution {
   payload?: JsonValue;
   /** True when the /flags response reported quota limiting. */
   quotaLimited?: boolean;
+  /** With `found: false`: the answer has no decision for this control point at all. */
+  missing?: boolean;
   /** True when served from a stale/last-good cache. */
   fromCache?: boolean;
 }

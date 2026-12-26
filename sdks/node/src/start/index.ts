@@ -16,7 +16,7 @@
 export { start, resetForTests } from './state.js';
 export type { StartOptions, StartState, FireweaveStatus } from './state.js';
 export { fw } from './fw.js';
-export type { FireweaveStart, ControlPoints, IdentifyOptions } from './fw.js';
+export type { FireweaveServerStart, FireweaveStart, ServerControlPoints, ControlPoints, IdentifyOptions } from './fw.js';
 export { defineControlPoints } from './control-points.js';
 export type { ControlPointDefinition, ControlPointMap } from './control-points.js';
 export type { StartMode, SdkChannel } from './resolve.js';

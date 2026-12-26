@@ -76,7 +76,7 @@ export type { FireweaveLocalAdapterOptions } from './infrastructure/adapters/loc
 export { DEFAULT_ALLOWED_HOSTS, assertHostAllowed, isLoopbackHostname } from './infrastructure/hosts.js';
 
 export { FireweaveRuntime, stableStringify, DEFAULT_SHUTDOWN_TIMEOUT_MS } from './application/runtime.js';
-export type { FireweaveRuntimeConfig, EvaluateOptions, ExpectedFlagType, TargetReader } from './application/runtime.js';
+export type { FireweaveRuntimeConfig, EvaluateOptions, ExpectedFlagType } from './application/runtime.js';
 
 
 export { FireweaveClient } from './application/client.js';

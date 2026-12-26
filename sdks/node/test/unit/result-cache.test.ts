@@ -2,13 +2,14 @@
  * What contracts/cache/ cannot say in JSON: the objects a caller gets, cancel
  * signals, answers that arrive late, and the start profile's options.
  */
-import { afterEach, beforeEach, describe, it } from 'node:test';
+import { afterEach, beforeEach, describe, it, mock } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { ResultCache } from '../../src/application/result-cache.ts';
 import { FireweaveError, TargetControlPoints, initFireweave } from '../../src/index.ts';
 import type { AdapterResolution, BackendAdapter, CanonicalContext, JsonValue } from '../../src/index.ts';
 import { fw, resetForTests, start } from '../../src/start/index.ts';
+import type { ControlPoints, FireweaveStart } from '../../src/start/index.ts';
 
 const user: CanonicalContext = { targetingKey: 'u-1', attributes: {} };
 const found = (value: JsonValue): AdapterResolution => ({ found: true, value, reason: 'TARGETING_MATCH' });
@@ -82,6 +83,29 @@ describe('ResultCache', () => {
     cache.invalidate();
     void cache.resolve('a', user);
     assert.equal(calls.length, 3);
+  });
+
+  it('RC-15: many control points of one target that fail together are one failure', async () => {
+    let clock = 0;
+    mock.method(performance, 'now', () => clock);
+    const { adapter, calls } = byHand();
+    const cache = new ResultCache(adapter, { refreshIntervalMs: 30_000 });
+    const keys = ['a', 'b', 'c'];
+    const first = [...keys.map((key) => cache.resolve(key, user)), cache.resolve('a', { targetingKey: 'u-2', attributes: {} })];
+    for (const call of calls) call.resolve(found(true));
+    await Promise.all(first);
+    clock = 30_000;
+    const failed = keys.map((key) => cache.resolve(key, user));
+    for (const call of calls.slice(4)) call.reject(network());
+    assert.deepEqual((await Promise.all(failed)).map((r) => r.reason), ['STALE', 'STALE', 'STALE']);
+    clock = 60_000;
+    const good = cache.resolve('a', { targetingKey: 'u-2', attributes: {} });
+    assert.equal(calls.length, 8, 'the wait of all is over after 30 seconds');
+    calls[7]!.resolve(found(true));
+    await good;
+    void cache.resolve('a', user);
+    assert.equal(calls.length, 9, 'the target does not wait alone: it failed one time');
+    mock.restoreAll();
   });
 
   it('the last known result of a disabled control point is STALE too', async () => {
@@ -172,6 +196,31 @@ describe('start(): results and forTarget', () => {
     assert.equal(calls.length, 2);
     assert.deepEqual(lines.map((line) => line.includes('refreshIntervalMs: 0')), [true]);
   });
+});
+
+it('RC-9: a fake that a customer wrote by hand for 3.1 still has the types of 3.1', () => {
+  const details = async () => ({ controlPointKey: 'k', value: true, reason: 'STATIC' as const, metadata: {} });
+  const fake: ControlPoints = {
+    evaluate: details,
+    getBooleanValue: async (_key, value) => value,
+    getStringValue: async (_key, value) => value,
+    getNumberValue: async (_key, value) => value,
+    getObjectValue: async (_key, value) => value,
+    getBooleanDetails: details,
+    getStringDetails: details,
+    getNumberDetails: details,
+    getObjectDetails: details,
+  };
+  const fakeStart: FireweaveStart = {
+    controlPoints: fake,
+    identify: async () => ({ ok: true }),
+    instanceKey: () => 'i',
+    status: () => fw.status(),
+    client: () => fw.client(),
+    shutdown: async () => undefined,
+  };
+  const real: FireweaveStart = fw; // the wider type fits where 3.1's type is asked for
+  assert.ok(fakeStart !== real);
 });
 
 it('surface: the server SDK has forTarget with the nine methods, without a context', () => {

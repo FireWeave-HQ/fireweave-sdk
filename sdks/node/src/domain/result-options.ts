@@ -3,11 +3,11 @@ import { FireweaveError } from './errors.js';
 import { validateControlPointKey, type Validated } from './validation.js';
 
 export interface ResultCacheOptions {
-  /** How long a result is used after a failed call. Default 24 hours; 1 minute to 30 days. */
+  /** How long a result is used after a failed call. Default 24 hours; 1 minute to 30 days, and longer than `refreshIntervalMs`. */
   readonly maxAgeMs?: number;
   /** Another `maxAgeMs` for single control points, by key. */
   readonly maxAgeForMs?: Readonly<Record<string, number>>;
-  /** Number of results in memory: one for each target (with its attributes) and control point. Default 10,000. */
+  /** Number of results in memory: one for each target (with its attributes) and control point. Default 10,000: 50 users with 200 control points each. */
   readonly maxEntries?: number;
   /** Size of the results in memory. Default 10,000,000. */
   readonly maxBytes?: number;
@@ -43,6 +43,7 @@ export const DEFAULT_MAX_BYTES = 10_000_000;
 /**
  * RC-10: a value outside the limits is a Configuration error that names the
  * option. The result has the refresh interval that applies.
+ * @internal For the start profile.
  */
 export function validateResultOptions<T extends ResultOptions>(options: T): Validated<T & { readonly refreshIntervalMs: number }> {
   const problems: string[] = [];
@@ -58,9 +59,13 @@ export function validateResultOptions<T extends ResultOptions>(options: T): Vali
     if (!validateControlPointKey(key).ok) problems.push('cache.maxAgeForMs has a key that is not a control point key');
     range(`cache.maxAgeForMs['${key}']`, value, MINUTE, 30 * DAY);
   }
+  const interval = refreshIntervalMs ?? (stream === true ? SHORTEST_REFRESH_MS : 0);
+  if (interval >= (cache?.maxAgeMs ?? DEFAULT_MAX_AGE_MS)) {
+    problems.push('refreshIntervalMs must be less than cache.maxAgeMs (24 hours if not set), or a result is too old at its first failed refresh');
+  }
   if (cache?.maxEntries !== undefined) range('cache.maxEntries', cache.maxEntries, 1, Number.MAX_SAFE_INTEGER);
   if (cache?.maxBytes !== undefined) range('cache.maxBytes', cache.maxBytes, 1, Number.MAX_SAFE_INTEGER);
   return problems.length === 0
-    ? { ok: true, value: { ...options, refreshIntervalMs: refreshIntervalMs ?? (stream === true ? SHORTEST_REFRESH_MS : 0) } }
+    ? { ok: true, value: { ...options, refreshIntervalMs: interval } }
     : { ok: false, error: new FireweaveError('Configuration', { message: `[fireweave] ${problems.join('; ')}.` }) };
 }

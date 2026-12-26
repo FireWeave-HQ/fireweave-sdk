@@ -54,21 +54,33 @@ describe('openChangeStream', () => {
   });
 
   it('1,000 clients whose streams end together open at most 100 streams in one second', async () => {
-    mock.timers.enable({ apis: ['setTimeout'] });
+    mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+    mock.method(performance, 'now', () => Date.now());
     let opened = 0;
-    const ended = () => new Response('', { headers: { 'content-type': 'text/event-stream' } });
+    const first: Array<ReadableStreamDefaultController<Uint8Array>> = [];
+    const send = () => first.forEach((c) => c.enqueue(new TextEncoder().encode(': ok\n\n')));
     const closes = Array.from({ length: 1_000 }, () => {
-      let first = true;
+      let isFirst = true;
       return openChangeStream({
         ...quiet,
         onChange: () => undefined,
         fetch: async () => {
-          if (first) return (first = false), ended();
+          if (isFirst) {
+            isFirst = false;
+            return new Response(new ReadableStream<Uint8Array>({ start: (c) => void first.push(c) }), { headers: { 'content-type': 'text/event-stream' } });
+          }
           opened += 1;
           return sse(': ok\n\n');
         },
       });
     });
+    await settle();
+    for (const ms of [20_000, 10_000]) {
+      send();
+      await settle();
+      mock.timers.tick(ms);
+    }
+    first.forEach((c) => c.close());
     await settle();
     let most = 0;
     for (let second = 0; second < 20; second += 1) {
@@ -78,9 +90,74 @@ describe('openChangeStream', () => {
       most = Math.max(most, opened - before);
     }
     for (const close of closes) close();
+    mock.restoreAll();
     assert.equal(opened, 1_000);
     assert.ok(most <= 100, `${most} streams in one second`);
   });
+});
+
+describe('a stream that is no use', () => {
+  /** Evaluate calls and stream requests of one simulated hour, with a read every 10 seconds. */
+  const hour = async (stream: (signal: AbortSignal) => Response) => {
+    mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+    mock.method(performance, 'now', () => Date.now());
+    const count = { evaluate: 0, stream: 0, lines: 0 };
+    const client = await initFireweave({
+      mode: 'remote',
+      apiKey: 'project-api-key_test',
+      apiUrl: 'http://127.0.0.1:3901',
+      refreshIntervalMs: 24 * 3_600_000 - 1,
+      stream: true,
+      log: () => void (count.lines += 1),
+      fetch: async (url, init) => {
+        if (url.endsWith('/stream')) return (count.stream += 1), stream(init!.signal!);
+        count.evaluate += 1;
+        return Response.json({ decisions: [{ controlPointKey: 'a', value: true, reason: 'STATIC', found: true }] });
+      },
+    });
+    for (let second = 0; second < 3_600; second += 10) {
+      await client.controlPoints.getBooleanValue('a', false, { targetingKey: 'u-1' });
+      mock.timers.tick(10_000);
+      await settle();
+    }
+    await client.shutdown();
+    mock.restoreAll();
+    return count;
+  };
+
+  it('headers and no byte (a proxy that holds the data back): no extra evaluate call', async () => {
+    const { evaluate, stream, lines } = await hour((signal) => {
+      const silent = new ReadableStream({ start: (c) => signal.addEventListener('abort', () => c.error(signal.reason)) });
+      return new Response(silent, { headers: { 'content-type': 'text/event-stream' } });
+    });
+    assert.equal(evaluate, 1);
+    assert.ok(stream <= 41, `${stream} streams`); // at most one in 90 seconds
+    assert.equal(lines, 1);
+  });
+
+  it('a first line and then the end, each time: at most one evaluate call a minute for a result', async () => {
+    const { evaluate, stream, lines } = await hour(() => new Response(': ok\n\n', { headers: { 'content-type': 'text/event-stream' } }));
+    assert.ok(stream <= 61 && evaluate <= stream + 1, `${stream} streams, ${evaluate} evaluate calls`);
+    assert.equal(lines, 1);
+  });
+});
+
+it('a transport with headers as a plain object ends no process: one log line, then again', async () => {
+  mock.timers.enable({ apis: ['setTimeout'] });
+  let opened = 0;
+  const lines: string[] = [];
+  const close = openChangeStream({
+    ...quiet,
+    onChange: () => undefined,
+    log: (line) => void lines.push(line),
+    fetch: async () => ((opened += 1), { status: 200, headers: { 'content-type': 'text/event-stream' }, body: {} }),
+  });
+  await settle();
+  assert.equal(lines.length, 1);
+  mock.timers.tick(300_000);
+  await settle();
+  assert.equal(opened, 2);
+  close();
 });
 
 it('a transport without headers and body, and a log sink that throws, leave the reads as they are', async () => {
