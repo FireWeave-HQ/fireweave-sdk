@@ -29,7 +29,7 @@ class CacheOptions:
     #: Another ``max_age`` for single control points, by key.
     max_age_for: Optional[Mapping[str, timedelta]] = None
     #: Number of results: one for each target (with its attributes) and control point.
-    #: Default 10,000: 50 users with 200 control points each.
+    #: Default 10,000: about 50 users with 200 control points each.
     max_entries: Optional[int] = None
     #: Size of the results. Default 10,000,000.
     max_bytes: Optional[int] = None

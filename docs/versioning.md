@@ -28,7 +28,7 @@ The canonical data model in `spec/` carries its own version, currently **0.1.0**
 ## Deprecation policy
 
 1. Deprecations are announced in the CHANGELOG and marked in-code (`@deprecated` / Python `DeprecationWarning` / Go `// Deprecated:` / Java `@Deprecated`), with the replacement named.
-2. Post-1.0, deprecated surfaces keep working for **at least one minor release** before removal in the next major.
+2. Post-1.0, deprecated surfaces keep working for **at least one minor release** before removal in the next major. One exception: the minor after 3.1 stops sending exposures and signals, because fw-server removed the route. The same minor changes what a read gives after a failed call ([ADR-0015](adr/0015-result-cache-and-stream.md)). Both are in the changelog.
 3. Behavior deprecations (e.g. changing an adapter default like exposure emission) get a transition flag where feasible.
 
 ## CommonJS twins

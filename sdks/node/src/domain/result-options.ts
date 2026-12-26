@@ -7,7 +7,7 @@ export interface ResultCacheOptions {
   readonly maxAgeMs?: number;
   /** Another `maxAgeMs` for single control points, by key. */
   readonly maxAgeForMs?: Readonly<Record<string, number>>;
-  /** Number of results in memory: one for each target (with its attributes) and control point. Default 10,000: 50 users with 200 control points each. */
+  /** Number of results in memory: one for each target (with its attributes) and control point. Default 10,000: about 50 users with 200 control points each. */
   readonly maxEntries?: number;
   /** Size of the results in memory. Default 10,000,000. */
   readonly maxBytes?: number;
