@@ -32,6 +32,7 @@ from fireweave import (
     Reason,
     RegisterTargetOptions,
     RegisterTargetResult,
+    TargetControlPoints,
     TargetKind,
 )
 
@@ -108,9 +109,34 @@ def _read(
 
 class ControlPoints:
     """The same nine read methods, names and arities as the core client's
-    ``control_points``, forwarded to the process client."""
+    ``control_points``, and ``for_target``, forwarded to the process client."""
 
     __slots__ = ()
+
+    def for_target(self, context: Optional[EvaluationContext] = None) -> TargetControlPoints:
+        """All control points of one target with one call::
+
+            cp = fw.control_points.for_target(EvaluationContext(user_id))
+            if cp.get_boolean_value("new-checkout", False): ...
+
+        Its reads answer at once, without a context, and their values never
+        change. Never raises: after a failed call the reads give the last known
+        results, or the defaults."""
+        client = _state.current_client()
+        target = client.control_points.for_target(context)
+        current = _state.current_client()
+        if current is not client:
+            # Swapped out and shut down in between, as in _read.
+            target = current.control_points.for_target(context)
+
+        def read(
+            control_point_key: str, flag_type: FlagType, default: Any, options: Optional[EvaluateOptions] = None
+        ) -> Decision:
+            decision = target.evaluate(control_point_key, flag_type, default, options)
+            _note_local_key(control_point_key)
+            return decision
+
+        return TargetControlPoints(read)
 
     def evaluate(
         self,

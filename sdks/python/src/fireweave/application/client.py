@@ -13,9 +13,9 @@ from ..domain.decision import Decision
 from ..domain.errors import ErrorKind, FireweaveError, UnsupportedCapabilityError
 from ..domain.types import FlagType, JsonValue
 from .ports import EvaluateOptions, RegisterTargetOptions, RegisterTargetResult
-from .runtime import FireweaveRuntime
+from .runtime import FireweaveRuntime, TargetReader
 
-__all__ = ["FireweaveClient", "ExtensionResult"]
+__all__ = ["FireweaveClient", "ExtensionResult", "TargetControlPoints"]
 
 
 @dataclass(frozen=True)
@@ -39,6 +39,45 @@ def _failure(err: FireweaveError, degraded: bool = False) -> ExtensionResult:
     )
 
 
+class TargetControlPoints:
+    """All control points of one target, from one call
+    (``control_points.for_target``). The nine read methods without a context.
+    They answer at once, and their values never change: one page never shows
+    two values of one control point."""
+
+    def __init__(self, read: TargetReader) -> None:
+        self._read = read
+
+    def evaluate(
+        self, control_point_key: str, flag_type: FlagType, default: Any, options: Optional[EvaluateOptions] = None
+    ) -> Decision:
+        return self._read(control_point_key, flag_type, default, options)
+
+    def get_boolean_value(self, control_point_key: str, default: bool) -> bool:
+        return self.evaluate(control_point_key, FlagType.BOOLEAN, default).value
+
+    def get_string_value(self, control_point_key: str, default: str) -> str:
+        return self.evaluate(control_point_key, FlagType.STRING, default).value
+
+    def get_number_value(self, control_point_key: str, default: Any) -> Any:
+        return self.evaluate(control_point_key, FlagType.NUMBER, default).value
+
+    def get_object_value(self, control_point_key: str, default: JsonValue) -> JsonValue:
+        return self.evaluate(control_point_key, FlagType.OBJECT, default).value
+
+    def get_boolean_details(self, control_point_key: str, default: bool) -> Decision:
+        return self.evaluate(control_point_key, FlagType.BOOLEAN, default)
+
+    def get_string_details(self, control_point_key: str, default: str) -> Decision:
+        return self.evaluate(control_point_key, FlagType.STRING, default)
+
+    def get_number_details(self, control_point_key: str, default: Any) -> Decision:
+        return self.evaluate(control_point_key, FlagType.NUMBER, default)
+
+    def get_object_details(self, control_point_key: str, default: JsonValue) -> Decision:
+        return self.evaluate(control_point_key, FlagType.OBJECT, default)
+
+
 class _ControlPointsNamespace:
     """Typed evaluation helpers — the nine methods (spec/control-points.md
     "The nine methods"), as ``client.control_points``.
@@ -46,6 +85,12 @@ class _ControlPointsNamespace:
 
     def __init__(self, runtime: FireweaveRuntime) -> None:
         self._runtime = runtime
+
+    def for_target(self, context: Optional[EvaluationContext] = None) -> TargetControlPoints:
+        """Read many control points of one target with one call. Never raises:
+        after a failed call the reads give the last known results, or the
+        defaults."""
+        return TargetControlPoints(self._runtime.read_target(context))
 
     def evaluate(
         self,

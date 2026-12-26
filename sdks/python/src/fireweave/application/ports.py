@@ -9,7 +9,7 @@ boundary — the runtime and public API only ever see Fireweave-owned shapes.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any, Dict, Optional, Protocol, runtime_checkable
+from typing import Any, Callable, Dict, Mapping, Optional, Protocol, Union, runtime_checkable
 
 from ..domain.context import EvaluationContext
 from ..domain.errors import FireweaveError
@@ -22,6 +22,7 @@ __all__ = [
     "FlagResolution",
     "RegisterTargetOptions",
     "RegisterTargetResult",
+    "TargetResults",
 ]
 
 
@@ -103,6 +104,19 @@ class FlagResolution:
     extra_metadata: Dict[str, Any] = field(default_factory=dict)
 
 
+@dataclass(frozen=True)
+class TargetResults:
+    """The results of all control points of one target."""
+
+    results: Mapping[str, Union[FlagResolution, FireweaveError]]
+    #: What a control point that is not in ``results`` gives.
+    miss: Union[FlagResolution, FireweaveError]
+
+
+#: The result of one control point of a target that is already there.
+TargetResolver = Callable[[str], Union[FlagResolution, FireweaveError]]
+
+
 @runtime_checkable
 class BackendAdapter(Protocol):
     """Protocol every Fireweave backend adapter implements.
@@ -117,6 +131,9 @@ class BackendAdapter(Protocol):
     ``getattr(adapter, "register_target", None)`` and degrades to
     ``UnsupportedCapability`` when absent, mirroring how the node/web
     reference SDKs treat it as an optional adapter surface.
+
+    ``resolve_all(context) -> TargetResults`` is optional in the same way: all
+    control points of one target, for ``for_target``. It raises like ``resolve``.
     """
 
     def initialize(self) -> None:
