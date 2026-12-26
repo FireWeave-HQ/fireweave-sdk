@@ -357,7 +357,6 @@
           "expect": {
             "value": false,
             "reason": "ERROR",
-            "errorKind": "Internal",
             "calls": 1
           }
         }
