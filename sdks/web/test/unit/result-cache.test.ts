@@ -360,6 +360,31 @@ test('an answer never replaces a result of a later load', async () => {
   assert.deepEqual(read(), ['7 STALE', '6 STALE'], 'a load of a does not make b new');
 });
 
+test('an older load of all does not bring back what a later load of given keys removed', async () => {
+  const ON = { controlPointKey: 'a', value: true, reason: 'TARGETING_MATCH', found: true };
+  const GONE = { controlPointKey: 'a', value: null, reason: 'ERROR', found: false };
+  for (const [first, expected] of [
+    [[ON], [false, 'ERROR', 'ControlPointNotFound']],
+    [[], [false, 'ERROR', 'ControlPointNotFound']],
+  ] as const) {
+    server.answer = { body: { decisions: [...first] } };
+    await reload();
+    const { runtime } = fw.client()!;
+    let release!: () => void;
+    server.gate = new Promise((resolve) => (release = resolve));
+    server.answer = { body: { decisions: [ON] } };
+    const older = runtime.refresh();
+    await settle();
+    server.gate = undefined;
+    server.answer = { body: { decisions: [GONE] } };
+    await runtime.refresh({ controlPointKeys: ['a'] });
+    assert.deepEqual(a(), expected);
+    release();
+    await older;
+    assert.deepEqual(a(), expected, `a known before: ${first.length > 0}`);
+  }
+});
+
 // ── stored results ──────────────────────────────────────────────────────────
 
 test('a page that starts without a network gives the stored results, until maxAge', async () => {
