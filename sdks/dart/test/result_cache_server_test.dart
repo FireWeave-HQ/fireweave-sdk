@@ -44,7 +44,7 @@ void main() {
     for (final (interval, cache, name) in <(Duration, CacheOptions, String)>[
       (
         const Duration(hours: 2),
-        const CacheOptions(maxAge: Duration(hours: 1)),
+        const CacheOptions(maxAge: Duration(hours: 2)),
         'refreshInterval',
       ),
       (

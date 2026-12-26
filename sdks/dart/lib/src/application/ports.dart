@@ -205,6 +205,34 @@ abstract interface class HttpTransport {
   });
 }
 
+/// Opens the change stream (`spec/result-cache.md` section 8): one response
+/// whose text arrives over minutes. An [HttpTransport] that an app injects can
+/// implement it too; without it there is no stream, and everything else works.
+abstract interface class StreamTransport {
+  /// Sends a `POST` and gives the text of the answer in pieces of any length,
+  /// as they arrive, without a limit of the total time. An answer that is not a
+  /// 200 with the content type `text/event-stream` is a [StreamRefused] error.
+  /// Cancelling the subscription closes the connection.
+  Stream<String> open(
+    Uri url, {
+    required Map<String, String> headers,
+    required String body,
+  });
+}
+
+/// The answer to a stream request was not a stream.
+class StreamRefused implements Exception {
+  const StreamRefused(this.statusCode, {this.body = ''});
+
+  final int statusCode;
+
+  /// The body of a 503, which says why.
+  final String body;
+
+  @override
+  String toString() => 'StreamRefused($statusCode)';
+}
+
 /// Protocol every Fireweave backend adapter implements.
 abstract interface class ControlPointsBackendAdapter {
   /// Miss-reason override for a control point ABSENT from the prefetch

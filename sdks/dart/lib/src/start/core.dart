@@ -11,6 +11,7 @@
 library;
 
 import 'dart:async';
+import 'dart:math';
 
 import 'package:fireweave/fireweave.dart';
 
@@ -214,6 +215,9 @@ class StartCore {
   /// False while the app says that nobody can see it.
   bool isForeground = true;
   KeepFresh? _keepFresh;
+
+  /// Test hook: the random part of each wait.
+  double Function() random = Random().nextDouble;
   LogSink log = _defaultLog;
   final Set<String> _warned = <String>{};
   final Set<String> _diagnosed = <String>{};
@@ -231,9 +235,9 @@ class StartCore {
   Stream<Set<String>> get changedKeys => _changedKeys.stream;
 
   /// Whether a background load that gives a different result is also an event
-  /// of [changes]. Not in the server profile, whose timer is not a new option
-  /// (`spec/result-cache.md` RC-8).
-  bool get announcesChanges => true;
+  /// of [changes]. In the server profile only with a stream: its timer is not a
+  /// new option (`spec/result-cache.md` RC-8).
+  bool _announcesChanges = false;
 
   bool get isActive =>
       state == StartState.starting ||
@@ -411,12 +415,16 @@ class StartCore {
       observeRuntime(started.runtime);
       setState(_fromLifecycle(started.runtime.state), always: true);
       if (startConfig.mode == Mode.remote) {
+        _announcesChanges = profile == StartProfile.client || results.stream;
         final keepFresh = _keepFresh = KeepFresh(
           interval: results.refreshInterval,
-          load: () => _loadInBackground(gen),
+          load: (keys) => _loadInBackground(gen, keys),
           settled: () => _chain,
           isVisible: isForeground,
           hasFailed: started.runtime.state != LifecycleState.ready,
+          random: random,
+          connect: results.stream ? _connector(startConfig, transport) : null,
+          onNoStream: _noStream,
         );
         started.runtime.onLoad((outcome) {
           keepFresh.onLoad(outcome);
@@ -445,17 +453,48 @@ class StartCore {
 
   // -------------------------------------------------- background loads
 
+  /// How to open the change stream; `null` when a transport of the app cannot.
+  Stream<String> Function()? _connector(
+    ResolvedStart startConfig,
+    HttpTransport? transport,
+  ) {
+    final Object? streams = transport ?? createDefaultStreamTransport();
+    if (streams is! StreamTransport) {
+      _noStream('the transport is not a StreamTransport');
+      return null;
+    }
+    return () => streams.open(
+      Uri.parse('${startConfig.url}/v1/control-points/stream'),
+      headers: <String, String>{
+        'Content-Type': 'application/json',
+        'Accept': 'text/event-stream',
+        'Authorization': 'Bearer ${startConfig.key}',
+      },
+      body: '{}',
+    );
+  }
+
+  /// ST-8: one line for the life of the isolate, whatever the reasons are.
+  void _noStream(String why) {
+    if (_diagnosed.add('no-stream')) {
+      emit(
+        '[fireweave] No change stream from fw-server ($why). Control points '
+        'still work: a change arrives with the next load.',
+      );
+    }
+  }
+
   /// One background re-fetch: a success swaps the decisions; a failure
   /// keeps the last good ones (the runtime serves them as `STALE`) and is
   /// reported like any other fw-server failure.
-  Future<void> _loadInBackground(int gen) async {
+  Future<void> _loadInBackground(int gen, Set<String>? keys) async {
     final c = client;
     if (gen != generation || c == null) {
       return;
     }
     var changed = const <String>{};
     try {
-      changed = await c.runtime.load();
+      changed = await c.runtime.load(only: keys);
     } on Object {
       // the runtime reports a failed prefetch through its state
     }
@@ -465,7 +504,7 @@ class StartCore {
     observeRuntime(c.runtime);
     setState(
       _fromLifecycle(c.runtime.state),
-      always: announcesChanges && changed.isNotEmpty,
+      always: _announcesChanges && changed.isNotEmpty,
     );
   }
 
@@ -745,6 +784,7 @@ class StartCore {
     _keepFresh?.close();
     _keepFresh = null;
     isForeground = true;
+    random = Random().nextDouble;
     final c = client;
     final owned = _owned;
     state = StartState.notStarted;

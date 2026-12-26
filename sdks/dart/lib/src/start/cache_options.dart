@@ -24,6 +24,7 @@ final class CacheOptions {
 final class ResolvedResults {
   const ResolvedResults({
     required this.refreshInterval,
+    required this.stream,
     required this.maxAge,
     required this.maxAgeFor,
     required this.maxBytes,
@@ -33,6 +34,7 @@ final class ResolvedResults {
 
   /// Zero or less: no timer.
   final Duration refreshInterval;
+  final bool stream;
   final Duration maxAge;
   final Map<String, Duration> maxAgeFor;
   final int maxBytes;
@@ -48,6 +50,7 @@ const Duration _day = Duration(hours: 24);
 /// (RC-7).
 ResolvedResults resolveResults({
   required Duration refreshInterval,
+  required bool stream,
   required CacheOptions? cache,
   required int defaultMaxBytes,
 }) {
@@ -86,10 +89,12 @@ ResolvedResults resolveResults({
   final keys = <String>[...?cache?.maxAgeFor?.keys]..sort();
   return ResolvedResults(
     refreshInterval: refreshInterval,
+    stream: stream,
     maxAge: maxAge ?? (twoIntervals > _day ? twoIntervals : _day),
     maxAgeFor: maxAgeFor,
     maxBytes: maxBytes,
     signature: <String>[
+      if (stream) 'stream',
       if (cache?.maxAge != null) 'maxAge=${cache?.maxAge}',
       for (final key in keys) 'maxAgeFor[$key]=${cache?.maxAgeFor?[key]}',
       if (cache?.maxBytes != null) 'maxBytes=${cache?.maxBytes}',

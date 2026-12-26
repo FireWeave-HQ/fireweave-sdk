@@ -53,6 +53,8 @@ export 'src/application/ports.dart'
         RegisterTargetOptions,
         RegisterTargetResult,
         ResultStore,
+        StreamRefused,
+        StreamTransport,
         TransportResponse;
 export 'src/application/result_records.dart' show ResultRecords;
 export 'src/application/runtime.dart'
@@ -108,6 +110,8 @@ export 'src/infrastructure/adapters/remote_adapter.dart'
     show FireweaveRemoteAdapter, RemoteAdapterConfig;
 export 'src/infrastructure/hosts.dart'
     show assertHostAllowed, defaultAllowedHosts, isLoopbackHostname;
+export 'src/infrastructure/transport/default_http_transport.dart'
+    show createDefaultStreamTransport;
 
 /// Frozen SDK spec version this package implements (`spec/version.json`).
 const String specVersion = '0.1.0';

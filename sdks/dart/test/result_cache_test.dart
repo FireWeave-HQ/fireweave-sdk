@@ -25,6 +25,7 @@ class FakeStore implements ResultStore {
   /// Each write, or each call, waits for it.
   Future<void>? writeGate;
   Future<void>? gate;
+  Future<void>? readGate;
   int writes = 0;
 
   Future<void> _enter() async {
@@ -36,6 +37,7 @@ class FakeStore implements ResultStore {
 
   @override
   Future<String?> read() async {
+    await readGate;
     await _enter();
     return text;
   }
@@ -230,6 +232,7 @@ void main() {
         'sees it', (clock) async {
       fw.setForeground(false);
       await begin(refreshInterval: minute);
+      expect(clock.pending, 0);
       await clock.advance(minute * 10);
       expect(server.calls, 1);
       fw.setForeground(true);
@@ -468,78 +471,88 @@ void main() {
       expect(decision.reason, DecisionReason.stale);
     });
 
-    timed('random sessions of two persons, with late answers, outages, '
-        'restarts and a slow store', (clock) async {
-      for (var seed = 1; seed <= 150; seed += 1) {
-        final random = Random(seed);
-        Duration upTo(int ms) => Duration(milliseconds: random.nextInt(ms));
-        await Fireweave.debugResetForTests();
-        final slowStore = _SlowStore(upTo);
-        var isDown = false;
-        final transport = _WhoTransport(() => isDown, upTo);
-        Future<void> start() => Fireweave.start(
-          key: key,
-          deviceId: 'device',
-          transport: transport,
-          log: (_) {},
-          refreshInterval: minute,
-          resultStore: slowStore,
-        );
-        final starting = start();
-        await clock.advance(const Duration(seconds: 20));
-        await starting;
-        var target = 'device';
-        final done = <String>[];
-        for (var step = 0; step < 15; step += 1) {
-          final op = random.nextInt(8);
-          done.add('$op');
-          if (op < 3) {
-            target = op == 0 ? 'alice' : 'bob';
-            unawaited(fw.identify(target));
-          } else if (op == 3) {
-            target = 'device';
-            unawaited(fw.reset());
-          } else if (op == 4) {
-            isDown = !isDown;
-            fw.networkAvailable();
-          } else if (op == 5) {
-            fw.setForeground(false);
-            await clock.advance(upTo(90000));
-            fw.setForeground(true);
-          } else if (op == 6) {
-            unawaited(fw.client?.runtime.refresh());
-          } else {
-            await clock.advance(const Duration(seconds: 40));
-            final stopped = fw.shutdown();
-            await clock.advance(const Duration(seconds: 1));
-            await stopped;
-            final again = start();
+    test(
+      'random sessions of two persons, with late answers, outages, '
+      'restarts and a slow store',
+      testOn: 'vm',
+      () {
+        return FakeClock.run((clock) async {
+          for (var seed = 1; seed <= 150; seed += 1) {
+            final random = Random(seed);
+            Duration upTo(int ms) => Duration(milliseconds: random.nextInt(ms));
+            await Fireweave.debugResetForTests();
+            final slowStore = _SlowStore(upTo);
+            var isDown = false;
+            final transport = _WhoTransport(() => isDown, upTo);
+            Future<void> start() => Fireweave.start(
+              key: key,
+              deviceId: 'device',
+              transport: transport,
+              log: (_) {},
+              refreshInterval: minute,
+              resultStore: slowStore,
+            );
+            final starting = start();
             await clock.advance(const Duration(seconds: 20));
-            await again;
-            target = 'device';
+            await starting;
+            var target = 'device';
+            final done = <String>[];
+            for (var step = 0; step < 15; step += 1) {
+              final op = random.nextInt(8);
+              done.add('$op');
+              if (op < 3) {
+                target = op == 0 ? 'alice' : 'bob';
+                unawaited(fw.identify(target));
+              } else if (op == 3) {
+                target = 'device';
+                unawaited(fw.reset());
+              } else if (op == 4) {
+                isDown = !isDown;
+                fw.networkAvailable();
+              } else if (op == 5) {
+                fw.setForeground(false);
+                await clock.advance(upTo(90000));
+                fw.setForeground(true);
+              } else if (op == 6) {
+                unawaited(fw.client?.runtime.refresh());
+              } else {
+                await clock.advance(const Duration(seconds: 40));
+                final stopped = fw.shutdown();
+                await clock.advance(const Duration(seconds: 1));
+                await stopped;
+                final again = start();
+                await clock.advance(const Duration(seconds: 20));
+                await again;
+                target = 'device';
+              }
+              if (random.nextBool()) {
+                await clock.advance(upTo(3000));
+                continue;
+              }
+              await clock.advance(const Duration(seconds: 40));
+              final who = fw.controlPoints.getStringValue('who', '-');
+              expect(
+                who,
+                anyOf(target, '-'),
+                reason: 'seed $seed: ${done.join(' ')}',
+              );
+              if (fw.status.state == StartState.ready) {
+                expect(who, target);
+              }
+              final record = slowStore.text;
+              if (record != null && target != 'device') {
+                expect(
+                  record,
+                  contains(target),
+                  reason: 'seed $seed: the store',
+                );
+              }
+            }
+            await clock.advance(minute);
           }
-          if (random.nextBool()) {
-            await clock.advance(upTo(3000));
-            continue;
-          }
-          await clock.advance(const Duration(seconds: 40));
-          final who = fw.controlPoints.getStringValue('who', '-');
-          expect(
-            who,
-            anyOf(target, '-'),
-            reason: 'seed $seed: ${done.join(' ')}',
-          );
-          if (fw.status.state == StartState.ready) {
-            expect(who, target);
-          }
-          final record = slowStore.text;
-          if (record != null && target != 'device') {
-            expect(record, contains(target), reason: 'seed $seed: the store');
-          }
-        }
-        await clock.advance(minute);
-      }
-    });
+        });
+      },
+    );
   });
 
   group('failed loads', () {
@@ -657,17 +670,32 @@ void main() {
       expect([text('a'), text('b')], ['6 $fresh', '0 ERROR']);
       expect(runtime.state, LifecycleState.ready);
 
+      unawaited(runtime.refresh());
+      unawaited(runtime.refresh());
+      adapter.answer(7, {'a': 6});
+      await end();
+      adapter.answer(6, {'a': 5, 'b': 5});
+      await end();
+      expect([text('a'), text('b')], ['6 $fresh', '0 ERROR']);
+
       // After a failure all results are old: a load of one asks for all, and
       // an older load of one does not make the others new.
       unawaited(runtime.load(only: {'a'}));
       unawaited(runtime.refresh());
-      adapter.fail(7);
+      adapter.fail(9);
       await end();
-      adapter.answer(6, {'a': 7});
+      adapter.answer(8, {'a': 7});
       await end();
       expect(text('a'), '7 STALE');
       unawaited(runtime.load(only: {'a'}));
       expect(adapter.asked.last, isNull);
+
+      adapter.answer(10, {'a': 8});
+      await end();
+      expect(runtime.state, LifecycleState.ready);
+      runtime.setClientContext(EvaluationContext(targetingKey: 'other'));
+      unawaited(runtime.load(only: {'a'}));
+      expect(adapter.asked.last, isNull, reason: 'nothing is known yet');
     });
   });
 
@@ -786,6 +814,32 @@ void main() {
       }
     });
 
+    timed('a restart waits for the last write of the run before', (
+      clock,
+    ) async {
+      final gate = Completer<void>();
+      store.writeGate = gate.future;
+      await begin(isStored: true);
+      server.answer = offline;
+      final again = restart();
+      await clock.settle();
+      gate.complete();
+      await again;
+      expect(read(), [true, 'STALE']);
+    });
+
+    timed('a store that does not answer a read still deletes', (clock) async {
+      await begin(isStored: true);
+      await fw.identify('alice');
+      await clock.settle();
+      expect(store.text, isNotNull);
+      store.readGate = Completer<void>().future;
+      server.gate = Completer<void>().future;
+      unawaited(fw.reset());
+      await clock.advance(const Duration(seconds: 2));
+      expect(store.text, isNull);
+    });
+
     timed('a store that throws or never answers stops nothing', (clock) async {
       for (final broken in [
         FakeStore()..error = StateError('a bug of the app'),
@@ -849,6 +903,7 @@ void main() {
         '{',
         '{}',
         'null',
+        good.replaceFirst('"v":1', '"v":2'),
         good.replaceAll(RegExp(r'"at":\d+'), '"at":"soon"'),
         good.replaceFirst(RegExp('"results":.*'), '"results":{"a":null}}'),
       ]) {
@@ -860,10 +915,10 @@ void main() {
 
     timed('results larger than maxBytes stay in memory, with one line, and '
         'the older record goes away', (clock) async {
-      await begin(isStored: true, cache: const CacheOptions(maxBytes: 500));
+      await begin(isStored: true, cache: const CacheOptions(maxBytes: 1000));
       await clock.settle();
       expect(store.text, isNotNull);
-      server.answer = serving({'a': false, 'big': 'é' * 250});
+      server.answer = serving({'a': false, 'big': 'é' * 300});
       await refresh();
       await clock.settle();
       await refresh();

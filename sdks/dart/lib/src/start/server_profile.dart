@@ -49,9 +49,6 @@ final class ServerCore extends StartCore {
   )).value;
 
   @override
-  bool get announcesChanges => false;
-
-  @override
   FireweaveError? checkContext(EvaluationContext? context) {
     final perCall = context?.targetingKey;
     if (perCall == null || perCall == currentKey) {
@@ -149,6 +146,7 @@ Future<void> startServer({
   HttpTransport? transport,
   LogSink? log,
   Duration refreshInterval = defaultServerRefreshInterval,
+  bool stream = false,
   CacheOptions? cache,
   ResultStore? resultStore,
 }) async {
@@ -188,6 +186,7 @@ Future<void> startServer({
 
   final results = resolveResults(
     refreshInterval: refreshInterval,
+    stream: stream,
     cache: cache,
     defaultMaxBytes: 10000000,
   );
@@ -289,8 +288,10 @@ abstract final class Fireweave {
   /// [transport], it is not part of the configuration check: the first
   /// start's value applies.
   ///
-  /// [cache] says how long the last good decisions are served; a wrong value
-  /// throws. With [resultStore] a start without fw-server serves the decisions
+  /// With [stream] the isolate also keeps one connection to fw-server that
+  /// announces each change, and loads the changed control points. [cache] says
+  /// how long the last good decisions are served; a wrong value throws. With
+  /// [resultStore] a start without fw-server serves the decisions
   /// of the run before, when `fw.instanceKey` is the same.
   static Future<void> start({
     Map<String, LocalControlPoint>? controlPoints,
@@ -303,6 +304,7 @@ abstract final class Fireweave {
     HttpTransport? transport,
     LogSink? log,
     Duration refreshInterval = defaultServerRefreshInterval,
+    bool stream = false,
     CacheOptions? cache,
     ResultStore? resultStore,
   }) => startServer(
@@ -316,6 +318,7 @@ abstract final class Fireweave {
     transport: transport,
     log: log,
     refreshInterval: refreshInterval,
+    stream: stream,
     cache: cache,
     resultStore: resultStore,
   );

@@ -7,6 +7,9 @@ import 'dart:io';
 import 'package:fireweave/client.dart' as app;
 import 'package:fireweave/fireweave.dart';
 import 'package:fireweave/server.dart' as server;
+import 'package:fireweave/src/start/client_profile.dart' show clientCore;
+import 'package:fireweave/src/start/core.dart' show StartCore;
+import 'package:fireweave/src/start/server_profile.dart' show serverCore;
 import 'package:test/test.dart';
 
 import 'support/fake_fw_server.dart';
@@ -37,6 +40,7 @@ abstract interface class Profile {
     void Function(String line) log,
   );
   Future<void> identify(String targetingKey);
+  StartCore get core;
   FireweaveClient? get client;
   ControlPointsNamespace get controlPoints;
   Stream<Set<String>> get onChange;
@@ -72,10 +76,13 @@ class AppProfile implements Profile {
     transport: server,
     log: log,
     refreshInterval: _ms(options['refreshIntervalMs']),
+    stream: options['stream'] == true,
     cache: _cache(options),
   );
   @override
   Future<void> identify(String targetingKey) => app.fw.identify(targetingKey);
+  @override
+  StartCore get core => clientCore;
   @override
   FireweaveClient? get client => app.fw.client;
   @override
@@ -102,10 +109,13 @@ class ServerProfile implements Profile {
     refreshInterval:
         _ms(options['refreshIntervalMs']) ??
         server.defaultServerRefreshInterval,
+    stream: options['stream'] == true,
     cache: _cache(options),
   );
   @override
   Future<void> identify(String targetingKey) => client!.identify(targetingKey);
+  @override
+  StartCore get core => serverCore;
   @override
   FireweaveClient? get client => server.fw.client;
   @override
@@ -123,14 +133,20 @@ Future<void> runCase(Json c, Profile profile) => FakeClock.run((clock) async {
   var logLines = 0;
   var changedKeys = <String>[];
   // What happens at start counts in the first `advance`.
-  var beforeAdvance = 0;
+  const atStart = (streams: 0, logLines: 0);
+  var hasAdvanced = false;
+  if (c['random'] case final num random) {
+    profile.core.random = () => random.toDouble();
+  }
   final subscription = profile.onChange.listen(changedKeys.addAll);
   try {
     for (final (index, raw) in (c['steps'] as List<Object?>).indexed) {
       final step = raw as Json;
       final kind = step['do'];
       final calls = fwServer.calls;
-      final lines = beforeAdvance;
+      final before = kind == 'advance' && !hasAdvanced
+          ? atStart
+          : (streams: fwServer.streams, logLines: logLines);
       changedKeys.clear();
       final decisions = <Decision>[];
       switch (kind) {
@@ -138,7 +154,18 @@ Future<void> runCase(Json c, Profile profile) => FakeClock.run((clock) async {
           fwServer.answer = step;
         case 'advance':
           await clock.advance(_ms(step['ms'])!);
-          beforeAdvance = logLines;
+          hasAdvanced = true;
+        case 'stream-answer':
+          fwServer.streamAnswer = step;
+        case 'stream-message':
+          fwServer.change(
+            step['keys'] as List<Object?>?,
+            step['spreadMs'] as int,
+          );
+        case 'stream-heartbeat':
+          fwServer.heartbeat();
+        case 'stream-end':
+          fwServer.end();
         case 'load':
           final target = (step['context'] as Json)['targetingKey'] as String;
           if (profile.client == null) {
@@ -169,8 +196,8 @@ Future<void> runCase(Json c, Profile profile) => FakeClock.run((clock) async {
       await clock.settle();
       final counts = <String, Object?>{
         'calls': fwServer.calls - calls,
-        'streams': 0,
-        'logLines': logLines - lines,
+        'streams': fwServer.streams - before.streams,
+        'logLines': logLines - before.logLines,
         'requestedKeys': fwServer.requestedKeys,
         'changedKeys': changedKeys..sort(),
       };
@@ -254,7 +281,7 @@ void main() {
             row['message'] = '${row['message']}$name: $error; ';
             rethrow;
           }
-        }, skip: '$c'.contains('stream: true') ? 'the change stream' : null);
+        });
       }
     }
   }

@@ -157,6 +157,7 @@ Future<void> startClient({
   HttpTransport? transport,
   LogSink? log,
   Duration? refreshInterval,
+  bool stream = false,
   CacheOptions? cache,
   ResultStore? resultStore,
   Map<String, String> defines = compiledDefines,
@@ -201,17 +202,21 @@ Future<void> startClient({
       return core.fail(StartProblem(reason, variable: variable), message);
     case PolicyOk(:final config):
       final deviceIdOption = sourced(deviceId, 'deviceId')?.value;
-      var interval = refreshInterval ?? Duration.zero;
+      // With a stream: a message can get lost.
+      var interval =
+          refreshInterval ??
+          (stream ? const Duration(minutes: 5) : Duration.zero);
       if (interval > _longestTimer) {
         interval = _longestTimer;
       }
       final results = resolveResults(
         refreshInterval: interval,
+        stream: stream,
         cache: cache,
         defaultMaxBytes: 1000000,
       );
       final signature = startSignature(config, deviceIdOption, <String>[
-        if (interval > Duration.zero) 'refreshInterval=$interval',
+        'refreshInterval=$interval',
         ...results.signature,
       ]);
       if (core.isActive) {
@@ -285,7 +290,10 @@ abstract final class Fireweave {
   ///
   /// With [refreshInterval] the app loads all control points again at this
   /// interval (at most 24 days), while a person can see it: call
-  /// `fw.setForeground` when that changes. Without it there is no timer. When a
+  /// `fw.setForeground` when that changes. Without it there is no timer. With
+  /// [stream] it also keeps one connection to fw-server that announces each
+  /// change, and loads the changed control points; [refreshInterval] is then 5
+  /// minutes by default, and [Duration.zero] means messages only. When a
   /// load fails, reads serve the last known results of this target with reason
   /// `STALE`; [cache] says for how long. With [resultStore] an app that starts
   /// without a network has them too. A wrong value in [cache] is one log line,
@@ -301,6 +309,7 @@ abstract final class Fireweave {
     HttpTransport? transport,
     LogSink? log,
     Duration? refreshInterval,
+    bool stream = false,
     CacheOptions? cache,
     ResultStore? resultStore,
   }) => startClient(
@@ -314,6 +323,7 @@ abstract final class Fireweave {
     transport: transport,
     log: log,
     refreshInterval: refreshInterval,
+    stream: stream,
     cache: cache,
     resultStore: resultStore,
   );
@@ -423,8 +433,9 @@ final class FireweaveClientStart {
 
   /// Say if a person can see the app: call it from
   /// `AppLifecycleListener(onShow: …, onHide: …)`. While nobody can, the app
-  /// loads nothing by itself; when it comes back, it loads if its
-  /// `refreshInterval` is over. Without that option it does nothing.
+  /// loads nothing by itself and closes the stream; when it comes back, it
+  /// loads if its `refreshInterval` is over, and with `stream` always. Without
+  /// these options it does nothing.
   void setForeground(bool isForeground) =>
       clientCore.setForeground(isForeground);
 

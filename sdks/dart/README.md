@@ -51,7 +51,7 @@ Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   await Fireweave.start(
     controlPoints: controlPoints,
-    refreshInterval: const Duration(minutes: 5), // load again while a person sees the app
+    stream: true, // a change arrives in seconds, while a person sees the app
     cache: const CacheOptions(maxAge: Duration(hours: 24)),
     resultStore: PreferencesResultStore(), // a start without a network has the last results
   );
@@ -81,11 +81,12 @@ class PreferencesResultStore implements ResultStore {
 | Option or function | What it does |
 | --- | --- |
 | `refreshInterval` | Loads all control points again at this interval. Default: no timer in an app, 30 seconds on a server (`package:fireweave/server.dart`). `Duration.zero`: no timer |
+| `stream` | Keeps one connection to fw-server that announces each change, and loads the changed control points. It also sets `refreshInterval` to 5 minutes in an app, if you do not, for a message that got lost. If fw-server has no stream, there is one log line and everything else works. An own `transport` must also implement `StreamTransport` |
 | `cache.maxAge` | When a load fails, reads give the last known results with the reason `STALE` for this time: 1 minute to 30 days, and more than `refreshInterval`. Default 24 hours. `cache.maxAgeFor` sets it for one control point |
 | `cache.maxBytes` | The largest text for the `resultStore`. Default 1 MB in an app, 10 MB on a server |
 | `resultStore` | Keeps the last results on the device. The text has the keys and the results of the control points, and a hash of the FireWeave key, the endpoint, the environment and the user. `fw.reset()` and another user delete it |
 | `fw.onChange` | A `Stream<Set<String>>`: the keys of the control points with a different value after a load |
-| `fw.setForeground(bool)` | While nobody sees the app, it loads nothing by itself. When it comes back, it loads if the interval is over |
+| `fw.setForeground(bool)` | While nobody sees the app, it loads nothing by itself and closes the stream. When it comes back, it loads if the interval is over, and with `stream` always |
 | `fw.networkAvailable()` | Loads at once if the last load failed. It needs no option |
 
 Results belong to one user. When `fw.identify` or `fw.reset` has no network, reads give the last known results of the new user if there are some, else the default. They never give those of the user before.

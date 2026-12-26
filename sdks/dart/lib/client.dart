@@ -50,6 +50,8 @@ export 'fireweave.dart'
         Mode,
         RegisterTargetResult,
         ResultStore,
+        StreamRefused,
+        StreamTransport,
         TargetKind,
         TransportResponse;
 export 'src/start/build_info.dart' show buildSdkChannel, buildSdkVersion;

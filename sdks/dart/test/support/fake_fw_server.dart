@@ -87,13 +87,20 @@ class _FakeTimer implements Timer {
 typedef Answer = Map<String, Object?>;
 
 /// A scripted fw-server. An answer has the fields of the `answer` step in
-/// `contracts/cache/README.md`.
-class FakeFwServer implements HttpTransport {
+/// `contracts/cache/README.md`, and [streamAnswer] those of `stream-answer`.
+class FakeFwServer implements HttpTransport, StreamTransport {
   int calls = 0;
+  int streams = 0;
+
+  /// Streams that are open now.
+  int openStreams = 0;
   final List<String> paths = <String>[];
   final List<String> targets = <String>[];
   List<Object?>? requestedKeys;
   Answer answer = <String, Object?>{};
+  Answer streamAnswer = <String, Object?>{};
+  ({Uri url, Map<String, String> headers, String body})? streamRequest;
+  StreamController<String>? _stream;
 
   /// Each evaluate call waits for it, when it is there.
   Future<void>? gate;
@@ -151,4 +158,51 @@ class FakeFwServer implements HttpTransport {
       }),
     );
   }
+
+  @override
+  Stream<String> open(
+    Uri url, {
+    required Map<String, String> headers,
+    required String body,
+  }) {
+    streams += 1;
+    streamRequest = (url: url, headers: headers, body: body);
+    final now = streamAnswer;
+    if (now['networkError'] == true) {
+      return Stream<String>.error(FireweaveError(ErrorKind.network));
+    }
+    final status = now['html'] == true ? 200 : now['status'] as int?;
+    if (status != null) {
+      return Stream<String>.error(
+        StreamRefused(status, body: jsonEncode({'error': now['error']})),
+      );
+    }
+    openStreams += 1;
+    late final StreamController<String> controller;
+    controller = StreamController<String>(
+      onCancel: () {
+        openStreams -= 1;
+        if (identical(_stream, controller)) {
+          _stream = null;
+        }
+      },
+    );
+    if (now['silent'] != true) {
+      controller.add(': ok\n\n');
+    }
+    _stream = controller;
+    return controller.stream;
+  }
+
+  void send(String text) => _stream?.add(text);
+
+  void change(List<Object?>? keys, int spreadMs) => send(
+    'event: change\ndata: '
+    '${jsonEncode({'keys': ?keys, 'spreadMs': spreadMs})}'
+    '\n\n',
+  );
+
+  void heartbeat() => send(': keepalive\n\n');
+
+  void end() => unawaited(_stream?.close());
 }

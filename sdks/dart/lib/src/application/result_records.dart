@@ -153,7 +153,6 @@ class ResultRecords {
 Map<String, Object?> _encode(KnownResult result) => <String, Object?>{
   ...result.resolution!.toJson(),
   'at': result.at,
-  if (result.isKept) 'isKept': true,
 };
 
 KnownResult _decode(Map<Object?, Object?> json) => KnownResult(
@@ -170,5 +169,4 @@ KnownResult _decode(Map<Object?, Object?> json) => KnownResult(
   ),
   at: json['at'] as int,
   load: 0,
-  isKept: json['isKept'] == true,
 );
