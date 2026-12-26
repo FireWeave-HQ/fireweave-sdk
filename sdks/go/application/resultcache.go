@@ -257,9 +257,7 @@ func (c *resultCache) runAlone(ctx context.Context, p place, call *openCall) {
 func (c *resultCache) run(ctx context.Context, p place, call *openCall) {
 	defer func() {
 		c.mu.Lock()
-		if c.open[p] == call {
-			delete(c.open, p)
-		}
+		c.close(p, call) // after a panic
 		c.mu.Unlock()
 		close(call.done)
 	}()
@@ -281,6 +279,13 @@ func (c *resultCache) run(ctx context.Context, p place, call *openCall) {
 	}
 }
 
+// close: no other read joins this call. It runs with mu held.
+func (c *resultCache) close(p place, call *openCall) {
+	if c.open[p] == call {
+		delete(c.open, p)
+	}
+}
+
 // failureKey has the function of package fw that hears of failed calls: a read
 // that gets a last known result has no error to look at. The start profile
 // imports only the public facade, so both sides write the same type, which has
@@ -296,6 +301,9 @@ func reportFailure(ctx context.Context, failed *domain.Error) {
 func (c *resultCache) answered(p place, call *openCall, said map[string]result, quotaLimited bool, failed *domain.Error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	// Before a log handler hears of a failure: a read in it must not wait for
+	// this call, which waits for the handler.
+	c.close(p, call)
 	switch {
 	case failed != nil:
 		call.results = c.failed(p, failure{err: failed})

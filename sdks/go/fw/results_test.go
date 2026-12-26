@@ -346,3 +346,33 @@ func TestALogHandlerThatPanicsDoesNotEndTheProcess(t *testing.T) {
 		t.Fatalf("got %+v", d)
 	}
 }
+
+type readsOnWarn struct {
+	recorder
+	read func()
+}
+
+func (h *readsOnWarn) Handle(ctx context.Context, r slog.Record) error {
+	if r.Level == slog.LevelWarn {
+		h.read()
+	}
+	return h.recorder.Handle(ctx, r)
+}
+
+// The handler hears of the failure of a call that other reads wait for.
+func TestALogHandlerCanReadTheControlPointThatFailed(t *testing.T) {
+	for _, interval := range []time.Duration{0, 30 * time.Second} {
+		fresh(t)
+		srv := newResultServer(t)
+		srv.status.Store(503)
+		read := func() { ControlPoints().GetBooleanValue("a", false, For("u-1")) }
+		mustStart(t, srv.options(Options{Log: slog.New(&readsOnWarn{read: read}), RefreshInterval: every(interval)}))
+		done := make(chan struct{})
+		go func() { defer close(done); read(); read() }()
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			t.Fatalf("RefreshInterval %s: the read and the log handler wait for each other", interval)
+		}
+	}
+}
