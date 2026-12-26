@@ -29,6 +29,7 @@ from ..domain.result_options import ResultOptions, validate_result_options
 from ..domain.validation import validate_init_options
 from ..infrastructure.adapters.local import FireweaveLocalAdapter
 from ..infrastructure.adapters.remote import FireweaveRemoteAdapter
+from ..infrastructure.adapters.stream import ChangeStream
 from ..infrastructure.hosts import assert_host_allowed
 from .client import FireweaveClient
 from .result_cache import ResultCache
@@ -76,6 +77,17 @@ def _init_remote(options: Mapping[str, Any], results: ResultOptions) -> Fireweav
     log = options.get("log") or logging.getLogger("fireweave").warning
     if results.warning is not None:
         log(results.warning)
+    if results.stream:
+        cache.follow(
+            ChangeStream(
+                api_url,
+                api_key,
+                on_change=cache.invalidate,
+                on_unauthorized=cache.clear,
+                log=log,
+                transport=options.get("transport"),
+            )
+        )
     return FireweaveClient(runtime)
 
 

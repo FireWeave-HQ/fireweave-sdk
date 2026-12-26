@@ -23,6 +23,7 @@ import pytest
 from fireweave import CacheOptions, ConfigurationError, EvaluationContext, FlagType, init_fireweave
 from fireweave.application import result_cache
 from fireweave.infrastructure.adapters import remote
+from fireweave.infrastructure.adapters import stream as change_stream
 
 LANG = "python"
 _SDK_DIR = Path(__file__).resolve().parents[1]
@@ -253,6 +254,10 @@ def run_case(case: Dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
     server = FakeServer(clock)
     lines: List[str] = []
     monkeypatch.setattr(result_cache, "monotonic", clock.now)
+    monkeypatch.setattr(change_stream, "monotonic", clock.now)
+    monkeypatch.setattr(change_stream, "random", lambda: case.get("random", 0))
+    monkeypatch.setattr(change_stream, "Event", clock.event)
+    monkeypatch.setattr(change_stream.ChangeStream, "_open", lambda sdk: server.stream(sdk))
     monkeypatch.setattr(remote, "_opener", lambda: server)
 
     if "expectStart" in case:
@@ -367,7 +372,7 @@ CASES = [
         marks=[NODE_KIND] if case["name"] == "without-a-last-known-result" else [],
     )
     for fx in FIXTURES
-    if fx["compatibility"][LANG] == "pass" and not fx["id"].startswith("stream-")  # the stream comes next
+    if fx["compatibility"][LANG] == "pass"
     for case in fx["cases"]
 ]
 
