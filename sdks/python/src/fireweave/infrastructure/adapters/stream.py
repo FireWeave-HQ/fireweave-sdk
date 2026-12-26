@@ -7,18 +7,16 @@ One daemon thread, so an open stream does not keep a process alive.
 
 from __future__ import annotations
 
-import http.client
 import json
 import os
 import socket
 import urllib.error
-import urllib.request
 from random import random
 from threading import Event, Thread
 from time import monotonic
 from typing import Any, Callable, List, Optional
 
-from .remote import _RefuseRedirects
+from .remote import LimitedRequest, _opener, seconds_until
 
 __all__ = ["ChangeStream"]
 
@@ -28,37 +26,6 @@ _RETRY_MIN_S = 60.0
 _RETRY_MAX_S = 300.0
 #: Two missed heartbeats.
 _SILENCE_S = 30.0
-
-
-class _HttpHandler(urllib.request.HTTPHandler):
-    """urllib's handler, but ``on_connect`` gets each socket: only a shutdown
-    of the socket ends a read that another thread waits in."""
-
-    handler_order = 400  # before urllib's own HTTPSHandler
-
-    def __init__(self, on_connect: Callable[[socket.socket], None]) -> None:
-        super().__init__()
-        self._on_connect = on_connect
-
-    def http_open(self, req: Any) -> Any:
-        return self.do_open(self._connection(http.client.HTTPConnection), req)
-
-    def https_open(self, req: Any) -> Any:
-        return self.do_open(self._connection(http.client.HTTPSConnection), req)
-
-    def _connection(self, kind: Any) -> Any:
-        def build(host: str, **options: Any) -> Any:
-            connection = kind(host, **options)
-            connect = connection.connect
-
-            def connect_and_tell() -> None:
-                connect()
-                self._on_connect(connection.sock)
-
-            connection.connect = connect_and_tell
-            return connection
-
-        return build
 
 
 class ChangeStream:
@@ -138,6 +105,7 @@ class ChangeStream:
                         if opened_at is None:
                             opened_at = monotonic()
                             self._on_change(None)
+                        self._silent_until = monotonic() + _SILENCE_S
                         messages.feed(chunk)
         except Exception:
             pass  # the connection broke, it was silent for too long, or the answer is not one of fw-server
@@ -147,7 +115,8 @@ class ChangeStream:
         return _RETRY_MIN_S + random() * (_RETRY_MAX_S - _RETRY_MIN_S)
 
     def _open(self) -> Any:
-        request = urllib.request.Request(
+        self._silent_until = monotonic() + _SILENCE_S
+        request = LimitedRequest(
             self._url,
             data=b"{}",
             headers={
@@ -157,9 +126,9 @@ class ChangeStream:
             },
             method="POST",
         )
-        # The timeout is for each wait for bytes, not for the whole stream.
-        opener = urllib.request.build_opener(_RefuseRedirects(), _HttpHandler(self._connected))
-        return opener.open(request, timeout=_SILENCE_S)
+        request.left = lambda: seconds_until(self._silent_until)
+        request.on_connect = self._connected
+        return _opener().open(request, timeout=_SILENCE_S)
 
     def _connected(self, sock: socket.socket) -> None:
         self._socket = sock
@@ -213,6 +182,6 @@ def _changed_keys(data: str) -> Optional[List[str]]:
     """Data that cannot be read means that everything can be different."""
     try:
         keys = json.loads(data)["keys"]
-    except (ValueError, KeyError, TypeError):
+    except (ValueError, KeyError, TypeError, RecursionError):
         return None
     return keys if isinstance(keys, list) and all(isinstance(key, str) for key in keys) else None

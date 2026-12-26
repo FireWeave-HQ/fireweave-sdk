@@ -7,6 +7,7 @@ import inspect
 import json
 import os
 import random
+import socket
 import socketserver
 import threading
 import time
@@ -343,6 +344,25 @@ def silent(send):
     time.sleep(1.5)
 
 
+def drips(send, answer=http_answer(b'{"decisions":[{"controlPointKey":"a","value":true,"found":true}]}')):
+    """Never 300 ms without a byte, but 1.5 s in all."""
+    head, body = answer.split(b"\r\n\r\n")
+    send(head + b"\r\n\r\n")
+    for n in range(15):
+        time.sleep(0.1)
+        send(body[n * len(body) // 15 : (n + 1) * len(body) // 15])
+
+
+def drips_headers(send):
+    for byte in b"HTTP/1.1 200 OK":
+        time.sleep(0.1)
+        send(bytes([byte]))
+
+
+def broken_location(send):
+    send(b"HTTP/1.1 302 Found\r\nLocation: http://[::1\r\nContent-Length: 0\r\n\r\n")
+
+
 def html_502(send):
     send(http_answer(b"<html></html>", "502 Bad Gateway"))
 
@@ -358,6 +378,9 @@ def html_401(send):
         (silent, ErrorKind.TIMEOUT, 1),
         (cut, ErrorKind.INTERNAL, 2),  # a status came: only a waits
         (hangs, ErrorKind.TIMEOUT, 2),
+        (drips, ErrorKind.TIMEOUT, 2),
+        (drips_headers, ErrorKind.TIMEOUT, 1),
+        (broken_location, ErrorKind.BACKEND_UNAVAILABLE, 2),
         (html_502, ErrorKind.BACKEND_UNAVAILABLE, 2),
     ],
 )
@@ -383,6 +406,55 @@ def test_no_answer_or_a_bad_answer(end, kind, calls, clock):
         assert len(count) == calls
         assert read("c").error_kind is kind, "the public kind without a last known result"
         client.shutdown()
+
+
+def test_reads_that_share_a_call_wait_for_its_time_limit_at_most():
+    slow = []
+
+    def answer(send, body):
+        drips(send) if slow else send(http_answer(b'{"decisions":[{"controlPointKey":"a","value":true,"found":true}]}'))
+
+    def read(_):
+        begin = time.monotonic()
+        reason = client.control_points.get_boolean_details("a", False, USER).reason
+        return reason, time.monotonic() - begin < 1
+
+    with tcp_server(answer) as url, ThreadPoolExecutor(20) as pool:
+        client = init_fireweave(mode="remote", api_key=KEY, api_url=url, refresh_interval=HALF_MINUTE)
+        client.runtime.adapter.request_timeout_ms = 300
+        assert read(0) == ("TARGETING_MATCH", True)
+        client.runtime._results.invalidate()
+        slow.append(True)
+        assert set(pool.map(read, range(20))) == {("STALE", True)}
+
+
+def test_without_a_refresh_interval_the_limit_is_for_each_wait_as_in_3_1():
+    with tcp_server(lambda send, body: drips(send)) as url:
+        client = init_fireweave(mode="remote", api_key=KEY, api_url=url)
+        client.runtime.adapter.request_timeout_ms = 300
+        assert client.control_points.get_boolean_value("a", False, USER) is True
+
+
+def test_the_time_limit_is_shared_by_the_addresses_of_the_host(monkeypatch):
+    """One address that never answers leaves time for the next one."""
+    full = socket.create_server(("127.0.0.1", 0), backlog=0)
+    fillers = []
+    for _ in range(4):  # a full backlog drops each new connection
+        fillers.append(socket.socket())
+        fillers[-1].setblocking(False)
+        fillers[-1].connect_ex(full.getsockname())
+    good = http_answer(b'{"decisions":[{"controlPointKey":"a","value":true,"found":true}]}')
+    with tcp_server(lambda send, body: send(good)) as url:
+        where = ("127.0.0.1", int(url.rsplit(":", 1)[1]))
+        both = [(socket.AF_INET, socket.SOCK_STREAM, 6, "", address) for address in (full.getsockname(), where)]
+        monkeypatch.setattr(socket, "getaddrinfo", lambda *args, **options: both)
+        client = init_fireweave(mode="remote", api_key=KEY, api_url=url, refresh_interval=HALF_MINUTE)
+        client.runtime.adapter.request_timeout_ms = 1_000
+        begin = time.monotonic()
+        assert client.control_points.get_boolean_value("a", False, USER) is True
+        assert 0.3 < time.monotonic() - begin < 1
+    for one in (full, *fillers):
+        one.close()
 
 
 def test_a_401_with_an_html_body_deletes_the_results():

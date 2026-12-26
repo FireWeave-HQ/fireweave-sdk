@@ -70,6 +70,7 @@ def _init_remote(options: Mapping[str, Any], results: ResultOptions) -> Fireweav
         allowed_hosts=allowed_hosts,
         transport=options.get("transport"),
     )
+    adapter.limit_whole_call = bool(results.refresh_interval)
     # The start profile reports each failed call (SP-27), also when the read gives the last known result.
     cache = ResultCache(adapter, results, on_failed_call=options.get("_on_failed_call"))
     runtime = FireweaveRuntime(adapter, results=cache)

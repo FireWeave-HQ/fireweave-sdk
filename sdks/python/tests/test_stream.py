@@ -6,6 +6,7 @@ from __future__ import annotations
 import http.server
 import json
 import os
+import socket
 import subprocess
 import sys
 import threading
@@ -15,6 +16,7 @@ from datetime import timedelta
 import pytest
 
 from fireweave import EvaluationContext, init_fireweave
+from fireweave.infrastructure.adapters import remote
 from fireweave.infrastructure.adapters import stream as change_stream
 from fireweave.infrastructure.adapters.stream import ChangeStream
 from fireweave.start import fw, start
@@ -127,10 +129,11 @@ def test_the_request_and_messages_that_arrive_in_pieces(server, follow):
     for piece in (
         b"\n\nevent: cha", b"nge\r\nda", b'ta: {"keys":["a"],', b'"spreadMs":0}\r\n\r', b"\nevent: other\ndata: {}\n\n",
         b"event: change\ndata: not json\n\n", b'event: change\ndata: {"keys":[["a"]]}\n\n', b'event: change\ndata: {"spreadMs":0}\n\n',
+        b"event: change\ndata: " + b"[" * 100_000 + b"\n\n",
     ):  # fmt: skip
         server.streams[0].send(piece)
-    until(lambda: len(changes) == 5, "all messages")
-    assert changes == [None, ["a"], None, None, None], "open, one key, then all"
+    until(lambda: len(changes) == 6, "all messages")
+    assert changes == [None, ["a"], None, None, None, None], "open, one key, then all"
     ((path, headers, body),) = server.requests
     assert (path, body, headers["Authorization"]) == ("/v1/control-points/stream", {}, f"Bearer {KEY}")
     assert (headers["Content-Type"], headers["Accept"]) == ("application/json", "text/event-stream")
@@ -152,19 +155,46 @@ def test_the_stream_uses_the_proxy_of_the_environment_as_the_other_calls(server,
     for name in ("no_proxy", "NO_PROXY"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("http_proxy", server.url)
+    monkeypatch.setattr(remote, "_OPENER", {})  # build a fresh opener under this environment
     follow("http://127.0.0.1:9")
     until(lambda: server.streams)
     assert server.requests[0][0] == "http://127.0.0.1:9/v1/control-points/stream"
 
 
+def test_the_time_for_the_first_byte_holds_for_headers_that_arrive_in_pieces(monkeypatch, follow):
+    """Each piece comes in time, but no byte of the stream (ST-7)."""
+    monkeypatch.setattr(change_stream, "_SILENCE_S", 0.4)
+    listener = socket.create_server(("127.0.0.1", 0))
+
+    def drip():
+        connection, _ = listener.accept()
+        with connection:
+            connection.recv(65536)
+            for byte in b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n":
+                try:
+                    connection.sendall(bytes([byte]))
+                except OSError:
+                    return
+                time.sleep(0.1)
+
+    threading.Thread(target=drip, daemon=True).start()
+    lines = []
+    begin = time.monotonic()
+    follow(f"http://127.0.0.1:{listener.getsockname()[1]}", log=lines.append)
+    until(lambda: lines)
+    listener.close()
+    assert "no answer" in lines[0] and time.monotonic() - begin < 1.5
+
+
+class NoThread:
+    def __init__(self, **options):
+        pass
+
+    def start(self):
+        raise RuntimeError("can't start new thread")
+
+
 def test_no_thread_for_the_stream_is_one_log_line(monkeypatch):
-    class NoThread:
-        def __init__(self, **options):
-            pass
-
-        def start(self):
-            raise RuntimeError("can't start new thread")
-
     monkeypatch.setattr(change_stream, "Thread", NoThread)
     lines = []
     client = init_fireweave(mode="remote", api_key=KEY, api_url="http://127.0.0.1:1", stream=True, log=lines.append)
