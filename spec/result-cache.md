@@ -121,8 +121,13 @@ control point:
 2. **Waiting after a failure.** `refreshInterval` is more than 0, there is a result, and all targets or this
    target wait: give the last known result (step 5). No call. **[RC-15]**, see below.
 3. **Call.** Ask fw-server for this control point. When `refreshInterval` is more than 0, reads of the
-   same result at the same time share one call. A read with its own cancel signal does not share. A read
-   does not join a call that started before a stream message about it. **[RC-16]**
+   same result at the same time share one call. A read
+   does not join a call that started before a stream message about it. A read with its own cancel signal does not
+   share, in an SDK whose cancel ends the call (Node). An SDK that can run the call on its own (Go, where nearly
+   every caller has a context that ends) lets a cancel or a deadline end only the wait of its caller: that read gives
+   the last known result, else the default with the error of a cancel. The call goes on with the time limit of the
+   SDK, others can join it, and its answer or its failure counts as always. A read whose signal ended before it
+   makes no call. Shutdown ends the open calls. **[RC-16]**
 4. **Answer.** Keep the result and its time, and give it. An answer never replaces the result of a call
    that started later. **[RC-17]**
 5. **Failure** (section 3). The last known result is younger than `maxAge`: give its value with the
@@ -130,8 +135,8 @@ control point:
    default (RC-4). There is none, or it says "not found": give the default with the error of the call.
    Only a failure looks at `maxAge`: when the call succeeds, an old result is simply replaced. **[RC-18]**
 
-A cancel by the caller ends the call of that caller only. A cancel and a 400 start no wait, except by rule 6
-of RC-15.
+A cancel by the caller ends the call or the wait (RC-16) of that caller only. A cancel and a 400 start no wait,
+except by rule 6 of RC-15. A cancel is no failure of fw-server: it is not logged or reported as one.
 
 **The wait of step 2 [RC-15].** It lasts 30 seconds. "Target" is the target with its attributes and groups.
 

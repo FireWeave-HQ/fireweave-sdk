@@ -356,3 +356,26 @@ func (resolveOnlyAdapter) Resolve(ctx context.Context, req ResolveRequest) domai
 func (resolveOnlyAdapter) Close(ctx context.Context) error { return nil }
 
 var _ BackendAdapter = resolveOnlyAdapter{}
+
+// Evaluate is the one read that can come with a nil default or without a type.
+// It gives them back with TypeMismatch and makes no call, as in 3.1.1.
+func TestEvaluateWithoutADefaultOrATypeMakesNoCall(t *testing.T) {
+	server := &fakeServer{answers: map[string]cacheAnswer{"": {Decisions: map[string]any{"a": true}}}}
+	client, err := server.client(Options{}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	user := domain.NewEvaluationContext("u-1", nil)
+	for _, read := range []struct {
+		flagType domain.FlagType
+		value    any
+	}{{domain.FlagTypeBoolean, nil}, {domain.FlagTypeObject, nil}, {"", nil}, {"", false}, {"json", false}} {
+		d := client.ControlPoints().Evaluate("a", read.flagType, read.value, &user, nil)
+		if d.Value != read.value || d.Reason != domain.ReasonError || d.Error == nil || d.Error.Kind != domain.KindTypeMismatch {
+			t.Errorf("type %q, default %v: %+v", read.flagType, read.value, d)
+		}
+	}
+	if calls := server.counts()[0]; calls != 0 {
+		t.Errorf("%d calls, want none", calls)
+	}
+}

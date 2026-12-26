@@ -325,7 +325,7 @@
     "node": "pass",
     "web": "not-applicable",
     "python": "not-applicable",
-    "go": "pass",
+    "go": "not-applicable",
     "java": "not-applicable",
     "rust": "not-applicable",
     "swift": "not-applicable",
@@ -334,6 +334,7 @@
   "limitations": {
     "web": "server fixture; this SDK keeps the results of one target",
     "python": "a read of this SDK has no cancel signal",
+    "go": "the call of this SDK runs on its own (RC-16): a cancel does not end it, and its failure counts",
     "java": "a read of this SDK has no cancel signal",
     "rust": "a read of this SDK has no cancel signal",
     "swift": "server fixture; this SDK keeps the results of one target",

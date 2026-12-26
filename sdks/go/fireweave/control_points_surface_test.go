@@ -217,3 +217,22 @@ func TestCompatibilityCellIsGreenForGo(t *testing.T) {
 		t.Fatalf(`compatibility.go = %q, want "green"`, got)
 	}
 }
+
+// spec/result-cache.md section 5: ForTarget gives the nine methods without the
+// context argument.
+func TestForTargetHasTheNineMethodsWithoutAContext(t *testing.T) {
+	d := loadDescriptor(t)
+	target := reflect.TypeOf(testClient(t).ControlPoints().ForTarget(nil, nil)) //nolint:staticcheck // nil is allowed
+	for _, m := range d.Methods {
+		want := 1 // the receiver
+		for _, arg := range m.Args {
+			if arg != "context?" {
+				want++
+			}
+		}
+		method, ok := target.MethodByName(goCase(m.Name))
+		if !ok || method.Type.NumIn() != want {
+			t.Errorf("TargetControlPoints.%s: found %v, want %d arguments with the receiver", goCase(m.Name), ok, want)
+		}
+	}
+}
