@@ -127,7 +127,8 @@ control point:
    default (RC-4). There is none, or it says "not found": give the default with the error of the call.
    Only a failure looks at `maxAge`: when the call succeeds, an old result is simply replaced. **[RC-18]**
 
-A cancel by the caller ends the call of that caller only. It starts no wait.
+A cancel by the caller ends the call of that caller only. A cancel and a 400 start no wait, except by rule 6
+of RC-15.
 
 **The wait of step 2 [RC-15].** It lasts 30 seconds. "Target" is the target with its attributes and groups.
 
@@ -144,7 +145,7 @@ A cancel by the caller ends the call of that caller only. It starts no wait.
 6. A read that asked for all and ended without a success, in any way, gets its own wait there.
 
 A target without the result never waits and never counts. A failure or a cancel does not make a wait longer,
-and a cancel starts none except by 6. A stream message, or a stream that opens, ends each wait. The state goes
+and a cancel or a 400 starts none except by 6. A stream message, or a stream that opens, ends each wait. The state goes
 away with a success, with the results of the target, and with a 401.
 
 Why:
@@ -153,6 +154,9 @@ Why:
   hold back another (1).
 - A server that does not answer costs the full time limit for each call. A page that reads ten control points
   one after the other must wait for one call, not for ten (1).
+- A known limit: a control point for which fw-server never answers within the time limit of the SDK looks like a
+  server that does not answer, and holds back the others (1). So the time limit of a call must stay above the
+  2 seconds that fw-server gives PostHog, plus the network. The default is 3 seconds.
 - One bad target, or some random failures, must not make the results of the others old (2, 3).
 - A bad answer proves that the server is there. Without this, a control point that always answers 502 and is
   always read first would keep the wait of the server for minutes after a short outage (4).
