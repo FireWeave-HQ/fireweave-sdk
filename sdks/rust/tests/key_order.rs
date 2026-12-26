@@ -7,7 +7,7 @@ use std::process::Command;
 #[test]
 fn one_user_is_one_target_in_each_order_of_the_attributes() {
     let out = Command::new(env!("CARGO"))
-        .args(["run", "--quiet", "--locked", "--manifest-path"])
+        .args(["run", "--quiet", "--manifest-path"])
         .arg(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/tests/key_order/Cargo.toml"
