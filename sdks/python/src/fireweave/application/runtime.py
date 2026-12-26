@@ -9,7 +9,7 @@ from __future__ import annotations
 import enum
 import json
 import threading
-from typing import Mapping, Optional
+from typing import Any, Callable, Mapping, Optional, Union
 
 from ..domain.context import ContextLimits, DEFAULT_RESERVED_ATTRIBUTE_KEYS, EvaluationContext, merge_contexts
 from ..domain.decision import Decision, Reason
@@ -32,12 +32,23 @@ from ..domain.validation import (
     validate_control_point_key,
     validate_default_value,
 )
-from .ports import BackendAdapter, EvaluateOptions, FlagResolution, RegisterTargetOptions, RegisterTargetResult
+from .ports import (
+    BackendAdapter,
+    EvaluateOptions,
+    FlagResolution,
+    RegisterTargetOptions,
+    RegisterTargetResult,
+    TargetResolver,
+)
+from .result_cache import ResultCache
 
 __all__ = ["LifecycleState", "FireweaveRuntime", "DEFAULT_SHUTDOWN_TIMEOUT_MS"]
 
 # Default bound on shutdown (matches node's DEFAULT_SHUTDOWN_TIMEOUT_MS).
 DEFAULT_SHUTDOWN_TIMEOUT_MS = 10_000
+
+#: ``(key, type, default, options) -> Decision`` for one target. Never raises.
+TargetReader = Callable[[str, FlagType, Any, Optional[EvaluateOptions]], Decision]
 
 
 def _stable_json(value) -> str:
@@ -46,6 +57,26 @@ def _stable_json(value) -> str:
     byte-for-byte (contracts/evaluation/eval-payload-attached.json's expected
     ``fireweave.payload`` string)."""
     return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+
+
+def _invalid_read(control_point_key, flag_type: FlagType, default_value) -> Optional[FireweaveError]:
+    """Steps 1 and 2 of the validation: the key, then the default against the type."""
+    key_result = validate_control_point_key(control_point_key)
+    if not key_result.ok:
+        return key_result.error
+    return validate_default_value(flag_type, default_value).error
+
+
+def _as_fireweave_error(exc: Exception) -> FireweaveError:
+    if isinstance(exc, FireweaveError):
+        return exc
+    wrapped = InternalError("evaluation failed")
+    wrapped.__cause__ = exc
+    return wrapped
+
+
+def _always(error: FireweaveError) -> TargetResolver:
+    return lambda control_point_key: error
 
 
 def _register_target_input_error(targeting_key, options) -> Optional[FireweaveError]:
@@ -114,8 +145,11 @@ class FireweaveRuntime:
         require_targeting_key: bool = False,
         shutdown_timeout_ms: int = DEFAULT_SHUTDOWN_TIMEOUT_MS,
         global_context: Optional[EvaluationContext] = None,
+        results: Optional[ResultCache] = None,
     ) -> None:
         self._adapter = adapter
+        #: Where reads get their results. Default: the adapter. `init_fireweave` puts its result cache here.
+        self._results = results
         self._limits = limits or ContextLimits()
         self._reserved_attribute_keys = tuple(DEFAULT_RESERVED_ATTRIBUTE_KEYS) + tuple(reserved_attribute_keys)
         self._require_targeting_key = require_targeting_key
@@ -200,6 +234,8 @@ class FireweaveRuntime:
             if self._state is LifecycleState.SHUTDOWN:
                 return
             self._state = LifecycleState.SHUTDOWN
+        if self._results is not None:
+            self._results.shutdown()
         try:
             self._adapter.shutdown(self._shutdown_timeout_ms)
         except Exception:
@@ -275,57 +311,78 @@ class FireweaveRuntime:
         ``options.include_payload`` (task-10b item 5) attaches the resolved
         flag's payload, when any, to ``control_point_metadata['fireweave.payload']``.
         """
-        key_result = validate_control_point_key(control_point_key)
-        if not key_result.ok:
-            return self._error_decision(default_value, key_result.error)
+        invalid = _invalid_read(control_point_key, flag_type, default_value)
+        if invalid is not None:
+            return self._error_decision(default_value, invalid)
+        context = self._read_context(invocation_context)
+        if isinstance(context, FireweaveError):
+            return self._error_decision(default_value, context)
 
-        default_result = validate_default_value(flag_type, default_value)
-        if not default_result.ok:
-            return self._error_decision(default_value, default_result.error)
+        resolution: Union[FlagResolution, FireweaveError]
+        try:
+            resolution = (self._results or self._adapter).resolve(control_point_key, context)
+        except Exception as exc:
+            resolution = _as_fireweave_error(exc)
+        return self._decision_from_resolution(resolution, flag_type, default_value, options)
 
+    def read_target(self, invocation_context: Optional[EvaluationContext] = None) -> TargetReader:
+        """All control points of one target, with one call
+        (spec/result-cache.md section 5). Never raises: a failure is in the
+        decisions of the reader."""
+        context = self._read_context(invocation_context)
+        resolve_all = getattr(self._adapter, "resolve_all", None)
+        resolver: TargetResolver
+        try:
+            if isinstance(context, FireweaveError):
+                resolver = _always(context)
+            elif not callable(resolve_all):
+                resolver = _always(UnsupportedCapabilityError())
+            elif self._results is not None:
+                resolver = self._results.resolve_all(context)
+            else:
+                target = resolve_all(context)
+                resolver = lambda key: target.results.get(key, target.miss)  # noqa: E731
+        except Exception as exc:
+            resolver = _always(_as_fireweave_error(exc))
+
+        def read(
+            control_point_key: str, flag_type: FlagType, default_value: Any, options: Optional[EvaluateOptions] = None
+        ) -> Decision:
+            invalid = _invalid_read(control_point_key, flag_type, default_value)
+            resolution = resolver(control_point_key) if invalid is None else invalid
+            return self._decision_from_resolution(resolution, flag_type, default_value, options)
+
+        return read
+
+    def _read_context(self, invocation_context: Optional[EvaluationContext]) -> Union[EvaluationContext, FireweaveError]:
+        """Steps 3 and 4 of the validation: the context, then the lifecycle."""
         with self._lock:
             layers = (self._global_context, self._client_context, invocation_context)
         if any(layer is not None and not isinstance(layer, EvaluationContext) for layer in layers):
             # A dict (or anything else) where an EvaluationContext belongs, in
             # any layer, is an invalid context, never an exception out of a read.
-            return self._error_decision(
-                default_value, InvalidContextError("context must be a fireweave.EvaluationContext")
-            )
-        merged = merge_contexts(*layers)
-        context_result = validate_context(
-            merged,
+            return InvalidContextError("context must be a fireweave.EvaluationContext")
+        result = validate_context(
+            merge_contexts(*layers),
             limits=self._limits,
             reserved_keys=self._reserved_attribute_keys,
             require_targeting_key=self._require_targeting_key,
         )
-        if not context_result.ok:
-            return self._error_decision(default_value, context_result.error)
-        canonical = context_result.value
-
-        lifecycle_error = self._lifecycle_error()
-        if lifecycle_error is not None:
-            return self._error_decision(default_value, lifecycle_error)
-
-        try:
-            resolution = self._adapter.resolve(control_point_key, canonical)
-        except FireweaveError as exc:
-            return self._error_decision(default_value, exc)
-        except Exception as exc:
-            wrapped = InternalError("evaluation failed")
-            wrapped.__cause__ = exc
-            return self._error_decision(default_value, wrapped)
-
-        return self._decision_from_resolution(resolution, flag_type, default_value, options)
+        if not result.ok:
+            return result.error
+        return self._lifecycle_error() or result.value
 
     # -- helpers ---------------------------------------------------------------
 
     def _decision_from_resolution(
         self,
-        resolution: FlagResolution,
+        resolution: Union[FlagResolution, FireweaveError],
         flag_type: FlagType,
         default_value,
         options: Optional[EvaluateOptions] = None,
     ) -> Decision:
+        if isinstance(resolution, FireweaveError):
+            return self._error_decision(default_value, resolution)
         if not resolution.matched:
             # spec/modes.md "Behaviour per mode": local's unknown-key row is
             # default/reason DEFAULT — deliberately not an error. Any adapter
@@ -339,6 +396,8 @@ class FireweaveRuntime:
             return self._error_decision(default_value, TypeMismatchError())
 
         value = resolution.value
+        if flag_type is FlagType.OBJECT and isinstance(value, dict) and isinstance(default_value, dict):
+            value = {**default_value, **value}  # RC-29: the first-level fields that only the default has
 
         if resolution.fireweave_reason:
             reason = resolution.fireweave_reason

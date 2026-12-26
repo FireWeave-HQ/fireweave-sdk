@@ -22,13 +22,16 @@ the only file under `application/` allowed to import concrete
 
 from __future__ import annotations
 
+import logging
 from typing import Any, Mapping
 
+from ..domain.result_options import ResultOptions, validate_result_options
 from ..domain.validation import validate_init_options
 from ..infrastructure.adapters.local import FireweaveLocalAdapter
 from ..infrastructure.adapters.remote import FireweaveRemoteAdapter
 from ..infrastructure.hosts import assert_host_allowed
 from .client import FireweaveClient
+from .result_cache import ResultCache
 from .runtime import FireweaveRuntime
 
 __all__ = ["init_fireweave"]
@@ -45,7 +48,7 @@ def _init_local(options: Mapping[str, Any]) -> FireweaveClient:
     return FireweaveClient(runtime)
 
 
-def _init_remote(options: Mapping[str, Any]) -> FireweaveClient:
+def _init_remote(options: Mapping[str, Any], results: ResultOptions) -> FireweaveClient:
     api_key = options["api_key"]
     api_url = options["api_url"]
     allowed_hosts = options.get("allowed_hosts")
@@ -66,8 +69,13 @@ def _init_remote(options: Mapping[str, Any]) -> FireweaveClient:
         allowed_hosts=allowed_hosts,
         transport=options.get("transport"),
     )
-    runtime = FireweaveRuntime(adapter)
+    # The start profile reports each failed call (SP-27), also when the read gives the last known result.
+    cache = ResultCache(adapter, results, on_failed_call=options.get("_on_failed_call"))
+    runtime = FireweaveRuntime(adapter, results=cache)
     runtime.initialize()
+    log = options.get("log") or logging.getLogger("fireweave").warning
+    if results.warning is not None:
+        log(results.warning)
     return FireweaveClient(runtime)
 
 
@@ -82,6 +90,8 @@ def init_fireweave(**options: Any) -> FireweaveClient:
     - ``mode="remote"`` with ``api_key`` or ``api_url`` missing/blank
     - ``api_url`` fails the host allowlist
     - ``mode="local"`` with credentials supplied
+    - ``refresh_interval``, ``stream`` or ``cache`` outside its limits
+      (spec/result-cache.md section 2)
 
     The first, second and fourth rows are `validate_init_options`'s job; the
     third is validated in `_init_remote`, before any adapter/network I/O
@@ -91,9 +101,20 @@ def init_fireweave(**options: Any) -> FireweaveClient:
 
         init_fireweave(mode="remote", api_key="...", api_url="https://app-server.fireweave.ai")
         init_fireweave(mode="local", local={"control_points": {"my-flag": True}})
+
+    Remote mode also takes ``refresh_interval`` (a timedelta: read results from
+    memory for this time; default 0, one call for each read), ``stream`` (True:
+    one connection that announces each change), ``cache`` (:class:`CacheOptions`)
+    and ``log``, a callable for the one line about a stream that is not
+    available (default: the ``fireweave`` logger).
     """
     validated = validate_init_options(options)
     if not validated.ok:
         raise validated.error
     valid_options = validated.value
-    return _init_local(valid_options) if valid_options["mode"] == "local" else _init_remote(valid_options)
+    results = validate_result_options(valid_options)
+    if not results.ok:
+        raise results.error
+    if valid_options["mode"] == "local":
+        return _init_local(valid_options)
+    return _init_remote(valid_options, results.value)

@@ -18,9 +18,10 @@ racing the swap never sees AlreadyClosed. A failed implicit start installs a
 client whose runtime is FATAL: reads return their default (an ERROR decision
 with the Configuration error for the details forms), and nothing raises.
 
-After ``os.fork()`` the child rebuilds its client from the stored resolved
-config (cheap: no I/O, no thread), so a runtime lock held by another thread
-at fork time cannot deadlock the child's first read.
+After ``os.fork()`` the first use in the child rebuilds its client from the
+stored resolved config: a lock held by another thread at fork time cannot
+deadlock it, its results in memory start empty, and with ``stream=True`` it
+opens a stream of its own (a child that never reads opens none).
 
 Writes take the lock; reads do one attribute load. Nothing is logged while
 the lock is held.
@@ -33,18 +34,22 @@ import logging
 import os
 import threading
 from dataclasses import dataclass
+from datetime import timedelta
 from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple, Union
 from urllib.parse import urlparse
 
 from fireweave import (
+    CacheOptions,
     ConfigurationError,
     ErrorKind,
     FireweaveClient,
     FireweaveError,
     FireweaveRuntime,
     InternalError,
+    ResultOptions,
     init_fireweave,
     redact_secrets,
+    validate_result_options,
 )
 
 from ._build_info import SDK_CHANNEL, SDK_VERSION
@@ -97,6 +102,7 @@ class _Slot:
         self.error: Optional[FireweaveError] = None
         self.read: Optional[EnvReader] = None
         self.transport: Any = None
+        self.results = ResultOptions()
         self.instance_id_option: Optional[str] = None
         self.instance: Optional[InstanceKey] = None
         self.control_points_file: Optional[str] = None
@@ -208,13 +214,22 @@ def _failed_client(error: FireweaveError) -> FireweaveClient:
     return FireweaveClient(runtime)
 
 
-def _build_client(r: ResolvedStart, transport: Any) -> FireweaveClient:
+def _build_client(r: ResolvedStart, transport: Any, results: ResultOptions) -> FireweaveClient:
     if r.mode == "local":
         return init_fireweave(
             mode="local",
             local={"control_points": to_local_control_points(r.control_points), "log": _local_trace},
         )
-    options: Dict[str, Any] = {"mode": "remote", "api_key": r.key, "api_url": r.url}
+    options: Dict[str, Any] = {
+        "mode": "remote",
+        "api_key": r.key,
+        "api_url": r.url,
+        "refresh_interval": results.refresh_interval,
+        "stream": results.stream,
+        "cache": results.cache,
+        "log": warn_once,
+        "_on_failed_call": observe_error,
+    }
     if r.allowed_hosts is not None:
         options["allowed_hosts"] = r.allowed_hosts
     if transport is not None:
@@ -222,7 +237,7 @@ def _build_client(r: ResolvedStart, transport: Any) -> FireweaveClient:
     return init_fireweave(**options)
 
 
-def _signature(r: ResolvedStart, instance_id: Optional[str]) -> Tuple[Any, ...]:
+def _signature(r: ResolvedStart, instance_id: Optional[str], results: ResultOptions) -> Tuple[Any, ...]:
     return (
         r.mode,
         r.url,
@@ -232,7 +247,7 @@ def _signature(r: ResolvedStart, instance_id: Optional[str]) -> Tuple[Any, ...]:
         # Local values only matter in local mode; remote ignores them, so an
         # env-only implicit start followed by start(control_points=...) under a key is
         # not a different configuration.
-        tuple(sorted(to_local_control_points(r.control_points).items())) if r.mode == "local" else None,
+        tuple(sorted(to_local_control_points(r.control_points).items())) if r.mode == "local" else results,
     )
 
 
@@ -258,6 +273,7 @@ def _install(
     implicit: bool,
     read: EnvReader,
     transport: Any,
+    results: ResultOptions,
     control_points_source: Any,
 ) -> List[_Message]:
     """Under the lock: make ``client`` the process client. Returns the lines
@@ -272,12 +288,15 @@ def _install(
     s.last_error_kind = None
     s.read = read
     s.transport = transport
+    s.results = results
     s.control_points_file = control_points_file(control_points_source)
     s.pid = os.getpid()
     _register_fork_hook()
     messages: List[_Message] = [(logging.WARNING, w) for w in r.warnings]
     if r.mode == "local":
         messages.append(_local_banner(r))
+    elif results.warning is not None:
+        messages.append((logging.WARNING, results.warning))
     return messages
 
 
@@ -295,6 +314,9 @@ def start(
     env: Optional[Mapping[str, Any]] = None,
     log: Optional[LogSink] = None,
     transport: Any = None,
+    refresh_interval: Optional[timedelta] = None,
+    stream: bool = False,
+    cache: Optional[CacheOptions] = None,
 ) -> None:
     """Start FireWeave for this process. Call it once, first thing in each
     process entrypoint. Every option is keyword-only and optional; see the
@@ -309,6 +331,14 @@ def start(
     ``fireweave.start`` logger). ``transport`` replaces the remote adapter's
     HTTP call (tests only). None of those three is part of the idempotency
     check.
+
+    ``refresh_interval`` (remote mode): how long a read uses a result from
+    memory, 30 seconds to 24 hours; a change arrives at the first read after
+    that time. Default 0: one call for each read. ``stream=True`` keeps one
+    connection to fw-server that announces each change, so the next read has it
+    after about 1 second; alone it sets ``refresh_interval`` to 30 seconds.
+    ``cache``: the limits of the results, which reads also use when a call
+    fails.
     """
     sink = _validate_log(log)
     if instance_id is not None and not isinstance(instance_id, str):
@@ -327,7 +357,11 @@ def start(
         key=key,
         control_points=control_points,
     )
-    signature = _signature(resolved, instance_option)
+    checked = validate_result_options({"refresh_interval": refresh_interval, "stream": stream, "cache": cache})
+    if checked.error is not None:
+        raise checked.error
+    results = checked.value
+    signature = _signature(resolved, instance_option, results)
 
     check_fork()
     with _lock():
@@ -355,11 +389,18 @@ def start(
             s.implicit = False
             messages: List[_Message] = []
         else:
-            client = _build_client(resolved, transport)  # raises before any state changes
+            client = _build_client(resolved, transport, results)  # raises before any state changes
             if s.state in ("ready", "failed") and s.client is not None:
                 replaced = s.client
             messages = _install(
-                resolved, signature, client, implicit=False, read=read, transport=transport, control_points_source=control_points
+                resolved,
+                signature,
+                client,
+                implicit=False,
+                read=read,
+                transport=transport,
+                results=results,
+                control_points_source=control_points,
             )
             if replacing:
                 messages.append(
@@ -404,7 +445,7 @@ def _implicit_start() -> FireweaveClient:
         read = process_env()
         try:
             resolved = resolve_start(read=read, sdk_version=SDK_VERSION, channel=SDK_CHANNEL)
-            client = _build_client(resolved, None)
+            client = _build_client(resolved, None, ResultOptions())
         except Exception as exc:
             error = exc if isinstance(exc, FireweaveError) else InternalError("start failed")
             if error is not exc:
@@ -422,11 +463,12 @@ def _implicit_start() -> FireweaveClient:
         else:
             messages = _install(
                 resolved,
-                _signature(resolved, None),
+                _signature(resolved, None, ResultOptions()),
                 client,
                 implicit=True,
                 read=read,
                 transport=None,
+                results=ResultOptions(),
                 control_points_source=None,
             )
             host = urlparse(resolved.url).hostname if resolved.url else None
@@ -456,6 +498,9 @@ _REMOTE_FAILURE_GROUPS: Dict[ErrorKind, str] = {
 }
 
 
+_LAST_KNOWN = "Reads serve the last known results, or their defaults where there is none"
+
+
 def _remote_failure_line(group: str, r: ResolvedStart) -> _Message:
     """Names the key's source or the endpoint's, and the host; never a key."""
     host = (urlparse(r.url).hostname if r.url else None) or "fw-server"
@@ -469,24 +514,24 @@ def _remote_failure_line(group: str, r: ResolvedStart) -> _Message:
         return (
             logging.ERROR,
             f"[fireweave] fw-server at {host} refused the key from {r.key_source} for this project or "
-            "environment (HTTP 403). Reads serve their defaults; this is not a rollout at 0%.",
+            f"environment (HTTP 403). {_LAST_KNOWN}; this is not a rollout at 0%.",
         )
     if group == "rate-limited":
         return (
             logging.WARNING,
-            f"[fireweave] fw-server at {host} rate-limited the key from {r.key_source} (HTTP 429). Reads "
-            "serve their defaults until a later request succeeds.",
+            f"[fireweave] fw-server at {host} rate-limited the key from {r.key_source} (HTTP 429). "
+            f"{_LAST_KNOWN} until a later request succeeds.",
         )
     return (
         logging.WARNING,
         f"[fireweave] Could not reach fw-server at {host} (endpoint from {r.url_source}): offline, a "
-        "firewall, or the wrong endpoint. Reads serve their defaults.",
+        f"firewall, or the wrong endpoint. {_LAST_KNOWN}.",
     )
 
 
 def observe_error(kind: Optional[ErrorKind]) -> None:
-    """Called by the facade with the error kind of each decision or identify()
-    result. A fw-server failure in remote mode lands in ``last_error_kind``,
+    """Called with the error kind of each decision, identify() result and
+    failed call (a read can hide it behind the last known result). A fw-server failure in remote mode lands in ``last_error_kind``,
     and its group (key rejected 401, 403, rate limited, unreachable) is logged
     once per process. Observes only: the core's behaviour is unchanged."""
     group = _REMOTE_FAILURE_GROUPS.get(kind) if kind is not None else None
@@ -519,21 +564,22 @@ def _register_fork_hook() -> None:
 
 
 def check_fork() -> None:
-    """Before taking the lock: catches a fork that bypassed the at-fork hook
-    (a cheap pid compare)."""
-    if _S.pid is not None and _S.pid != os.getpid():
-        _after_fork_in_child()
+    """Before taking the lock (a cheap pid compare): the first use in a forked
+    child gets a fresh client built from the stored config."""
+    pid = os.getpid()
+    if _S.pid is None or _S.pid == pid:
+        return
+    if _LOCK_BOX.get("pid") != pid:
+        _after_fork_in_child()  # a fork that bypassed the at-fork hook
+    with _lock():
+        if _S.pid != pid:
+            _rebuild_client()
 
 
 def _after_fork_in_child() -> None:
     """In a forked child: a fresh lock (the parent's may have been held at
-    fork time), then a fresh client built from the stored config."""
-    if _S.pid is None or _S.pid == os.getpid():
-        return
-    _LOCK_BOX["lock"] = threading.Lock()
-    with _lock():
-        if _S.pid != os.getpid():
-            _rebuild_client()
+    fork time). The client waits for its first use: it can open a stream."""
+    _LOCK_BOX.update(lock=threading.Lock(), pid=os.getpid())
 
 
 def _rebuild_client() -> None:
@@ -541,7 +587,7 @@ def _rebuild_client() -> None:
     s.pid = os.getpid()
     if s.state == "ready" and s.resolved is not None:
         try:
-            s.client = _build_client(s.resolved, s.transport)
+            s.client = _build_client(s.resolved, s.transport, s.results)
         except Exception as exc:
             error = exc if isinstance(exc, FireweaveError) else InternalError("start failed")
             s.state, s.error, s.client = "failed", error, _failed_client(error)

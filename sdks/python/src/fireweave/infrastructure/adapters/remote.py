@@ -14,7 +14,7 @@ import threading
 import urllib.error
 import urllib.request
 from dataclasses import dataclass, field
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Optional, Union
 from urllib.parse import urlparse
 
 from ...domain.context import EvaluationContext
@@ -33,7 +33,7 @@ from ...domain.errors import (
     TargetingKeyMissingError,
     TimeoutError_,
 )
-from ...application.ports import FlagResolution, RegisterTargetOptions, RegisterTargetResult
+from ...application.ports import FlagResolution, RegisterTargetOptions, RegisterTargetResult, TargetResults
 from ..hosts import assert_host_allowed
 
 __all__ = ["FireweaveRemoteAdapter"]
@@ -115,6 +115,27 @@ class FireweaveRemoteAdapter:
         self._ready = True
 
     def resolve(self, control_point_key: str, context: EvaluationContext) -> FlagResolution:
+        data = self._request_decisions(context, control_point_key)
+        decisions = data.get("decisions") or []
+        item = next((d for d in decisions if d.get("controlPointKey") == control_point_key), None)
+        result = self._to_result(item, bool(data.get("quotaLimited")))
+        if isinstance(result, FireweaveError):
+            raise result
+        return result
+
+    def resolve_all(self, context: EvaluationContext) -> TargetResults:
+        """A request without keys: fw-server answers all control points of the target."""
+        data = self._request_decisions(context)
+        decisions = data.get("decisions")
+        if not isinstance(decisions, list):
+            raise MalformedResponseError()
+        quota_limited = bool(data.get("quotaLimited"))
+        return TargetResults(
+            results={d["controlPointKey"]: self._to_result(d, quota_limited) for d in decisions},
+            miss=ControlPointNotFoundError(quota_limited=quota_limited),
+        )
+
+    def _request_decisions(self, context: EvaluationContext, control_point_key: Optional[str] = None) -> Dict[str, Any]:
         if self._closed:
             raise AlreadyClosedError()
         if not self._ready:
@@ -137,7 +158,9 @@ class FireweaveRemoteAdapter:
                 continue
             attributes[k] = v
 
-        body: Dict[str, Any] = {"targetingKey": targeting, "controlPointKeys": [control_point_key]}
+        body: Dict[str, Any] = {"targetingKey": targeting}
+        if control_point_key is not None:
+            body["controlPointKeys"] = [control_point_key]
         if attributes:
             body["attributes"] = attributes
         if groups:
@@ -145,17 +168,17 @@ class FireweaveRemoteAdapter:
         if group_properties:
             body["groupProperties"] = group_properties
 
-        data = self._request(_EVALUATE_PATH, body)
-        decisions = data.get("decisions") or []
-        item = next((d for d in decisions if d.get("controlPointKey") == control_point_key), None)
-        quota_limited = bool(data.get("quotaLimited"))
+        return self._request(_EVALUATE_PATH, body)
+
+    @staticmethod
+    def _to_result(item: Optional[Dict[str, Any]], quota_limited: bool) -> Union[FlagResolution, FireweaveError]:
         if item is None or item.get("found") is False:
             # key unknown to the backend -> ERROR/ControlPointNotFound
             # (spec/control-points.md return-discipline table) — deliberately
             # NOT `matched=False` (that path means the local-mode "no
             # decision, use the caller's default" seam, which does not apply
             # to remote's "unknown key" row).
-            raise ControlPointNotFoundError(quota_limited=quota_limited)
+            return ControlPointNotFoundError(quota_limited=quota_limited, missing=item is None)
 
         meta = item.get("controlPointMetadata") or {}
         return FlagResolution(
@@ -230,38 +253,42 @@ class FireweaveRemoteAdapter:
             "Authorization": f"Bearer {self.api_key}",
         }
         timeout = max(self.request_timeout_ms / 1000.0, 0.001)
-        if self.transport is not None:
-            status, parsed = self.transport(url, body, headers, timeout)
-        else:
-            req = urllib.request.Request(
-                url,
-                data=json.dumps(body).encode("utf-8"),
-                headers=headers,
-                method="POST",
-            )
-            try:
-                with _opener().open(req, timeout=timeout) as resp:
-                    status = resp.status
-                    raw = resp.read().decode("utf-8")
-            except urllib.error.HTTPError as e:
-                if 300 <= e.code < 400:
-                    # A redirect that was refused (see _RefuseRedirects): its
-                    # body is not fw-server's, so it is never parsed.
+        status: Optional[int] = None
+        try:
+            if self.transport is not None:
+                status, parsed = self.transport(url, body, headers, timeout)
+            else:
+                req = urllib.request.Request(
+                    url,
+                    data=json.dumps(body).encode("utf-8"),
+                    headers=headers,
+                    method="POST",
+                )
+                raw = ""
+                try:
+                    with _opener().open(req, timeout=timeout) as resp:
+                        status = resp.status
+                        raw = resp.read().decode("utf-8")
+                except urllib.error.HTTPError as e:
+                    # The status says it all. The body can be a proxy's HTML page, or hang.
+                    status = e.code
                     e.close()
-                    raise BackendUnavailableError() from e
-                status = e.code
-                raw = e.read().decode("utf-8") if e.fp else ""
-            except TimeoutError as e:
-                raise TimeoutError_() from e
-            except urllib.error.URLError as e:
-                reason = getattr(e, "reason", e)
-                if isinstance(reason, TimeoutError) or "timed out" in str(reason).lower():
+                except TimeoutError as e:
                     raise TimeoutError_() from e
-                raise NetworkError() from e
-            try:
-                parsed = json.loads(raw) if raw else {}
-            except json.JSONDecodeError as e:
-                raise MalformedResponseError() from e
+                except urllib.error.URLError as e:
+                    reason = getattr(e, "reason", e)
+                    if isinstance(reason, TimeoutError) or "timed out" in str(reason).lower():
+                        raise TimeoutError_() from e
+                    raise NetworkError() from e
+                try:
+                    parsed = json.loads(raw) if raw else {}
+                except json.JSONDecodeError as e:
+                    raise MalformedResponseError() from e
+        except Exception as e:
+            # For the result cache. The kind does not say it: a body that hangs is a Timeout too, and
+            # a connection that closes before the status stays a plain exception (Internal).
+            e.no_answer = status is None  # type: ignore[attr-defined]
+            raise
         if status == 401:
             raise AuthenticationError()
         if status == 403:
@@ -269,7 +296,9 @@ class FireweaveRemoteAdapter:
         if status == 429:
             raise RateLimitedError()
         if not 200 <= status < 300:
-            raise BackendUnavailableError()
+            error = BackendUnavailableError()
+            error.http_status = status
+            raise error
         if not isinstance(parsed, dict):
             raise MalformedResponseError()
         return parsed
