@@ -18,7 +18,25 @@ public class FireweaveException extends RuntimeException {
 
     private static final long serialVersionUID = 1L;
 
+    /**
+     * What came back from fw-server when a call gave no result (spec/result-cache.md section 3).
+     * The result cache decides with it; the public kind stays what it always was.
+     */
+    public enum Reply {
+        /** No status: a timeout, no connection, or an end before the status. It is about the server. */
+        NONE,
+        /** A status, but no usable answer: a refusal, or a body that hangs, breaks or says nothing. */
+        BAD,
+        /** A 400: one bad target. */
+        BAD_REQUEST,
+        /** A good answer: the control point does not exist. */
+        NOT_FOUND,
+        /** The calling thread was interrupted. */
+        CANCELLED
+    }
+
     private final ErrorKind kind;
+    private final Reply reply;
     /**
      * Overrides the kind's default OpenFeature code for documented subtypes
      * (InvalidContext -&gt; TARGETING_KEY_MISSING; runtime Configuration -&gt; GENERAL).
@@ -44,16 +62,45 @@ public class FireweaveException extends RuntimeException {
                               Throwable cause,
                               String openFeatureErrorCodeOverride,
                               Map<String, Object> decisionMetadata) {
+        this(kind, message, cause, openFeatureErrorCodeOverride, decisionMetadata, null);
+    }
+
+    private FireweaveException(ErrorKind kind,
+                               String message,
+                               Throwable cause,
+                               String openFeatureErrorCodeOverride,
+                               Map<String, Object> decisionMetadata,
+                               Reply reply) {
         super(Redaction.sanitize(message == null ? kind.defaultMessage() : message), cause);
         this.kind = Objects.requireNonNull(kind, "kind");
         this.openFeatureErrorCodeOverride = openFeatureErrorCodeOverride;
         this.decisionMetadata = decisionMetadata == null
                 ? Collections.emptyMap()
                 : Collections.unmodifiableMap(new LinkedHashMap<>(decisionMetadata));
+        this.reply = reply;
+    }
+
+    /** This error, as the end of a call to fw-server. */
+    public FireweaveException withReply(Reply reply) {
+        return copy(getMessage(), reply);
+    }
+
+    /** This error with another message. */
+    public FireweaveException withMessage(String message) {
+        return copy(message, reply);
+    }
+
+    private FireweaveException copy(String message, Reply newReply) {
+        return new FireweaveException(kind, message, getCause(), openFeatureErrorCodeOverride, decisionMetadata, newReply);
     }
 
     public ErrorKind kind() {
         return kind;
+    }
+
+    /** What came back from fw-server, or null when no call was made. */
+    public Reply reply() {
+        return reply;
     }
 
     /** Effective OpenFeature error code string for this occurrence. */
