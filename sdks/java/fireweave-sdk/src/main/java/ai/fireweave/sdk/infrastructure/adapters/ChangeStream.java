@@ -9,6 +9,7 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.Collection;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
@@ -124,15 +125,18 @@ public final class ChangeStream implements AutoCloseable {
         connection = c;
         after(SILENCE_MS, c::end);
         try {
-            // No HttpRequest.timeout: a newer Java can count the body too, and would end a good stream.
-            HttpRequest request = HttpRequest.newBuilder()
+            HttpRequest.Builder request = HttpRequest.newBuilder()
                     .uri(URI.create(url))
                     .header("Content-Type", "application/json")
                     .header("Accept", "text/event-stream")
                     .header("Authorization", "Bearer " + apiKey)
-                    .POST(HttpRequest.BodyPublishers.ofString("{}"))
-                    .build();
-            c.call = http.sendAsync(request, c);
+                    .POST(HttpRequest.BodyPublishers.ofString("{}"));
+            if (Runtime.version().feature() < 16) {
+                // There a cancel does not close a connection without headers: each try would leave one. This does.
+                // Not on a newer Java: it can count the body too, and would end a good stream.
+                request.timeout(Duration.ofMillis(SILENCE_MS));
+            }
+            c.call = http.sendAsync(request.build(), c);
             c.call.whenComplete((response, error) -> on(c::end));
         } catch (RuntimeException e) {
             c.end();
@@ -176,7 +180,7 @@ public final class ChangeStream implements AutoCloseable {
             boolean heard = on(() -> {
                 subscription = s;
                 if (ended) {
-                    // Before Java 16 the cancel of a call without headers does not close its connection.
+                    // The headers came between the end and the cancel, or before Java 16 after it.
                     s.cancel();
                 } else if (isStream || status == 503) {
                     s.request(Long.MAX_VALUE);
