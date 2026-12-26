@@ -23,71 +23,71 @@ use super::validation::validate_control_point_key;
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct ResultOptions {
-    /// How long a read uses a result from memory. `None` is zero: one call
-    /// for each read (30 seconds with `stream`). Otherwise 30 seconds to 24
-    /// hours: a change then arrives at the first read after that time, or
-    /// sooner with `stream`.
-    pub refresh_interval: Option<Duration>,
-    /// Keep one connection to fw-server that announces each change, so a
-    /// result is asked again about 1 second after its change. It also sets
-    /// `refresh_interval` to 30 seconds, if you do not. Off by default.
-    pub stream: bool,
-    /// The limits of the results in memory, which reads use when a call
-    /// fails.
-    pub cache: CacheOptions,
+    pub(crate) refresh_interval: Option<Duration>,
+    pub(crate) stream: bool,
+    cache: CacheOptions,
 }
 
 impl ResultOptions {
+    /// How long a read uses a result from memory. Zero is the default: one
+    /// call for each read (30 seconds with `stream`). Otherwise 30 seconds to
+    /// 24 hours: a change then arrives at the first read after that time, or
+    /// sooner with `stream`.
     pub fn with_refresh_interval(mut self, interval: Duration) -> Self {
         self.refresh_interval = Some(interval);
         self
     }
 
+    /// Keep one connection to fw-server that announces each change, so a
+    /// result is asked again about 1 second after its change. It also sets
+    /// `refresh_interval` to 30 seconds, if you do not. Off by default.
     pub fn with_stream(mut self, stream: bool) -> Self {
         self.stream = stream;
         self
     }
 
+    /// The limits of the results in memory, which reads use when a call
+    /// fails.
     pub fn with_cache(mut self, cache: CacheOptions) -> Self {
         self.cache = cache;
         self
     }
 }
 
-/// The limits of the results in memory. `None` is the default.
+/// The limits of the results in memory.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct CacheOptions {
-    /// How long a result is used after a failed call. Default 24 hours, or
-    /// two `refresh_interval` if that is more; 1 minute to 30 days, and more
-    /// than `refresh_interval`.
-    pub max_age: Option<Duration>,
-    /// Another `max_age` for single control points, by key.
-    pub max_age_for: BTreeMap<String, Duration>,
-    /// Number of results in memory: one for each target (with its
-    /// attributes) and control point. Default 10,000: 50 users with 200
-    /// control points each.
-    pub max_entries: Option<usize>,
-    /// Size of the results in memory. Default 10,000,000.
-    pub max_bytes: Option<usize>,
+    max_age: Option<Duration>,
+    max_age_for: BTreeMap<String, Duration>,
+    max_entries: Option<usize>,
+    max_bytes: Option<usize>,
 }
 
 impl CacheOptions {
+    /// How long a result is used after a failed call. Default 24 hours, or
+    /// two `refresh_interval` if that is more; 1 minute to 30 days, and more
+    /// than `refresh_interval`.
     pub fn with_max_age(mut self, max_age: Duration) -> Self {
         self.max_age = Some(max_age);
         self
     }
 
+    /// Another `max_age` for one control point.
     pub fn with_max_age_for(mut self, key: impl Into<String>, max_age: Duration) -> Self {
         self.max_age_for.insert(key.into(), max_age);
         self
     }
 
+    /// Number of results in memory: one for each target (with its
+    /// attributes) and control point. Default 10,000: about 50 users with 200
+    /// control points each (the list of a `for_target` call is one more).
     pub fn with_max_entries(mut self, max_entries: usize) -> Self {
         self.max_entries = Some(max_entries);
         self
     }
 
+    /// Size of the results in memory. Default 10,000,000.
     pub fn with_max_bytes(mut self, max_bytes: usize) -> Self {
         self.max_bytes = Some(max_bytes);
         self
