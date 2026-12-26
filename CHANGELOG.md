@@ -6,26 +6,66 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+While the calls to FireWeave succeed, an app or a server that updates from 3.1 and changes no code gets the same results with the same number of calls, except for the points under "Changed". Everything under "Added" needs a new option or a new function. The options, their limits and examples are in the README of each SDK; how they work together is in [docs/remote.md](docs/remote.md#results-in-memory).
+
+### Added — a server can read from memory (Node, Python, Go, Java, Rust; [ADR-0015](docs/adr/0015-result-cache-and-stream.md))
+
+- `refreshInterval`: a read uses a result from memory for this time, 30 seconds to 24 hours. The default is 0: one call for each read, as before.
+- `controlPoints.forTarget(context)`: all control points of one user with one call. Its reads answer at once and their values do not change, so one page never shows two values of one control point.
+- `cache`: how long a result is used after a failed call (`maxAge`, and `maxAgeFor` for one control point), and how many results stay in memory (`maxEntries`, 10,000 by default, which is about 50 users with 200 control points; `maxBytes`, 10 MB by default).
+- Rust takes these options in a second struct: `start_with(StartOptions, ResultOptions)` and `init_fireweave_with(InitOptions, ResultOptions)`. `start` and `init_fireweave` stay as they are.
+
+### Added — changes arrive in seconds: `stream` (Node, Python, Go, Java, Rust, web, Dart)
+
+- `stream: true` keeps one connection to fw-server that announces which control points changed. A server asks again at its next read, about 1 second after the change; an app loads the changed control points. It is off by default.
+- With `stream` alone, a server reads from memory for 30 seconds, and an app also loads all control points every 5 minutes, for a message that got lost.
+- An older or self-managed fw-server can have no stream. Then the SDK writes one log line and works with `refreshInterval` alone.
+
+### Added — for apps (web, Dart)
+
+- `refreshInterval` (web `refreshIntervalMs`) loads all control points again at this interval, while a person can see the app. In an app the default is no timer, as before.
+- `cache`: `maxAge`, `maxAgeFor` and `maxBytes` (1 MB by default) for the last known results.
+- `fw.onChange` gives the keys of the control points whose value changed.
+- Dart: `resultStore` keeps the last results on the device, so an app that starts without a network has them. The app tells the SDK what only Flutter knows: `fw.setForeground(bool)`, and `fw.networkAvailable()`, which loads at once if the last load failed.
+
+### Changed — a failed call gives the last known result, for 24 hours
+
+- Who sees it: every server, and every app that is offline for more than a day.
+- When a call fails (no answer, a timeout, an error status, the HTML page of a proxy, an answer without a result for this control point), a read gives the last known result of this user and control point with the reason `STALE`. Before, a server gave the default of your code, so a short outage moved every user back at once. Without an earlier result the read gives the default with `ERROR`, as before.
+- After 24 hours (or two `refreshInterval`, if that is more) the read gives the default with `ERROR`. Before, web and Dart gave the old result without an end. `cache.maxAge` and `cache.maxAgeFor` set another time, 1 minute or more.
+- Two answers are different on a server. After a 401 (fw-server rejects the key) it deletes all its results and gives the defaults. A 400 (a user or an attribute that is not valid) gives the default for that read.
+
+### Changed — results belong to one person (web, Dart)
+
+- Who sees it: an app in which a person signs in or out without a network.
+- When the call for the new user fails, reads give the last known results of the new user, if there are some, or else the default. Before, they gave the results of the user before. So a control point that was on for a visitor is off after a sign-in without a network, until a call succeeds.
+
+### Changed — the web SDK stores the last results in `localStorage`
+
+- Who sees it: pages that use `start()` of the web SDK with `persistence: 'localStorage'`, which is the default. A page that starts without a network then has the last known results. With `persistence: 'memory'` nothing is stored. What the record contains and what deletes it: [docs/privacy.md](docs/privacy.md#13-what-the-web-start-profile-stores-in-the-browser).
+
 ### Changed — a json value gets missing fields from the default
 
-- `getObjectValue` and `getObjectDetails` fill each first-level field that the value does not have from the object that you give as the default. So new code can read a new field before a person sets it. A field that the value has stays as it is; a list is one value. This is a part of json values, which come with the control point engine: no project has one yet, so no existing result changes.
+- Who sees it: nobody today, because no project has a json value yet.
+- `getObjectValue` and `getObjectDetails` fill each first-level field that the value does not have from the object that you give as the default. So new code can read a new field before a person sets it. A field that the value has stays as it is, also when it is `null`; a list is one value.
 
-### Changed — a failed call gives the last known result, not the default ([ADR-0015](docs/adr/0015-result-cache-and-stream.md))
+### Changed — for one language
 
-- This change needs no option. When a call to fw-server fails (no answer, a timeout, a status that is not 2xx except 400 and 401, an HTML page, or an answer that says nothing about the control point), a read gives the last known result of this target and control point, with the reason `STALE`, for at most 24 hours (or two `refreshInterval`, if that is more). Before, a server SDK gave the default of the code, so a short outage moved every user back at once. A control point without an earlier result still gives the default with `ERROR`. In a server SDK a 401 deletes all results.
-- To get the default sooner, set `cache.maxAge`, or `cache.maxAgeFor` for one control point (1 minute or more).
-- While the calls succeed, nothing changes: the same results and the same number of calls.
+- **Go:** `Evaluate` and the four `Get…Details` functions give the default with the reason `ERROR` and the kind `TypeMismatch` when the value has another type or is `null`. Before, they gave that value and no error. The four `Get…Value` functions give the same as before.
+- **Go:** the group properties that you set with `WithGroupProperties` or `fireweave.groupProperties` are sent to fw-server. Before, they were not, so a rule about a group can now give another result.
+- **Java:** `evaluate` and the four `get…Details` methods give the default with `TypeMismatch` in the same case. This, and the missing fields of a json value, also hold for a `BackendAdapter` of your own. An adapter that returns null now gives the default with `Internal`; before, the details methods returned null and the value methods threw.
+- **Java:** the limit of 3 seconds for a call includes the body of the answer. An error status whose body breaks off is an answer: a 502 is `BackendUnavailable`, before it was `Network`.
+- **Python:** a 502 with an HTML page is `BackendUnavailable`, before it was `MalformedResponse`. `fw.identify` and `register_target` try such a call one more time, as they do for every 502.
+- **Python:** a `transport` of your own (for tests) that returns a value that is not JSON gives the default with `ERROR`.
+- **Rust:** the minimum version of `ureq` is 3.5. A project that pins an older one must raise it.
+- **TypeScript:** a fake in your tests that is typed by the value (`typeof fw`) needs the new functions to compile: `controlPoints.forTarget` (server) and `onChange` (web). Fakes of the types `FireweaveStart`, `FireweaveWebStart` and `ControlPoints` compile as before.
 
-### Added — results in memory and `forTarget` ([spec/result-cache.md](spec/result-cache.md))
+### Deprecated — exposures and signals: no SDK sends them any more (Node, web)
 
-- `refreshInterval` (Node `refreshIntervalMs`): a server reads a result from memory for this time, 30 seconds to 24 hours. The default is 0: one call for each read, as before.
-- `controlPoints.forTarget(context)`: all control points of one target with one call. Its reads answer at once, and their values do not change.
-- `stream: true` (off by default): one connection to fw-server that announces each change. A server SDK then reads from memory for 30 seconds, or for the `refreshInterval` that you set, and reads the new result about 1 second after the change. When fw-server has no stream for the project, the SDK writes one log line and works with `refreshInterval` alone.
-- `cache`: `maxAge`, `maxAgeFor`, `maxEntries` (10,000: 50 users with 200 control points each) and `maxBytes` (10 MB) limit the results in memory.
+- fw-server removes `POST /v1/capture`, so no SDK calls it. `sendExposure`, `recordExposure`, `recordSignal` and the types `Exposure` and `Signal` stay, so no build breaks, but they do nothing: nothing is kept, sent or refused. They go away in the next major version.
+- The in-memory adapters keep none either: `getExposures()` and `getSignals()` give an empty list. Remove a check of them from your tests.
 
-### Deprecated — exposures and signals: no SDK sends them any more
-
-- fw-server removes `POST /v1/capture`. `sendExposure` (Node, web), `recordExposure`, `recordSignal` and the types `Exposure` and `Signal` stay, so no build breaks, but they do nothing: nothing is kept, sent or refused. They go away in the next major version.
+## 3.1.1 and earlier
 
 ### Added — CommonJS twins: `@fireweaveai/server-sdk-cjs` and `@fireweaveai/web-sdk-cjs` ([ADR-0014](docs/adr/0014-commonjs-twin-packages.md))
 

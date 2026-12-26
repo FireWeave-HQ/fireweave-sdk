@@ -36,6 +36,11 @@
       "languages": ["node", "python", "go", "java", "rust"],
       "$comment": "spec/result-cache.md section 5: the nine methods above without context, answered from one call. Not in `methods`: the client SDKs (web, dart, swift) hold one target and do not have it." }
   ],
+  "clientMethods": [
+    { "name": "onChange", "returns": "unsubscribe", "args": ["listener"],
+      "languages": ["web", "dart"],
+      "$comment": "spec/result-cache.md RC-27, on `fw` of the start profile: the keys of the control points with a different value after a load. In dart it is a getter without arguments, a Stream<Set<String>>." }
+  ],
   "client": {
     "methods": [
       { "name": "registerTarget", "returns": "RegisterTargetResult", "args": ["targetingKey", "options?"],

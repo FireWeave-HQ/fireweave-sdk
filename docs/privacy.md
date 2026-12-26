@@ -6,7 +6,7 @@ The Fireweave SDK talks only to the endpoint you configure (host-allowlist enfor
 
 ### 1.1 Control-point evaluation requests
 
-Sent in remote mode — on each evaluation, or per context in the SDKs that prefetch (web, Dart, Swift), and there again at each `refreshInterval` if you set one; not sent in local mode (or with `InMemoryAdapter`).
+Sent in remote mode — on each evaluation, or per context in the SDKs that prefetch (web, Dart, Swift), and there again at each `refreshInterval` if there is one; not sent in local mode (or with `InMemoryAdapter`).
 
 **Node:** requests go to fw-server at `POST /v1/control-points/evaluate`. No vendor endpoint is contacted from the application process at all. Contains:
 
@@ -36,6 +36,16 @@ None. A read sends only the evaluate request. `sendExposure` is deprecated and d
 - `fireweave.results` is there so that a page that starts without a network gives the last known results, for at most `cache.maxAgeMs` (24 hours by default). It is new after 3.1 and needs no option. It does not contain the FireWeave key, the `targetingKey` or an attribute as text. The hashes are short (32 bit) and only tell records apart: a person who has the record and a list of ids can test which id fits. An older record is not used, but it stays in the browser until the next visit replaces or deletes it.
 - Each load that succeeds replaces the record. `fw.reset()` of a signed-in user, `fw.identify()` of another user, `fw.forget()`, `fw.setPersistence('memory')` and `start({ persistence: 'memory' })` delete it. After a sign-out in one tab, another tab that is still open does not write the record again. It keeps its own results in memory until it closes. A record larger than `cache.maxBytes` (1 MB by default) is not stored.
 - Any script of the same origin can read `localStorage`. Do not put a secret into the value of a control point.
+
+### 1.4 What the Dart start profile stores on the device
+
+Nothing, unless you give `Fireweave.start` a `resultStore`. The SDK then hands your store one text with the last results: for each control point its key, the answer of fw-server and the time of the answer, and for the whole text one hash of the FireWeave key, the endpoint, the environment and the user. It does not contain the FireWeave key, the user id or an attribute as text. `fw.reset()` and `fw.identify()` of another user delete it. A text larger than `cache.maxBytes` is not stored. The `deviceIdStore`, if you give one, keeps the anonymous device id.
+
+### 1.5 What a server keeps in memory
+
+A server SDK keeps the last results of your users in the memory of the process, also without an option: the targeting key, the attributes and the groups of the read, and the answer of fw-server. At most 10,000 results or 10 MB, unless you set `cache.maxEntries` or `cache.maxBytes`. Nothing is written to disk.
+
+A result goes away when a newer one replaces it, when the memory is full, when fw-server rejects the key (401), or when a call fails and the result is older than `cache.maxAge`. It does not go away by its age alone. The end of the process deletes all of them.
 
 ## 2. PII policy
 
@@ -80,4 +90,4 @@ caller context ──▶ merge (global→client→invocation) ──▶ bounds+r
 - `https` is required for anything leaving the machine; plain `http` is permitted on loopback only (the local test stub).
 - TLS verification is ecosystem-default (never disabled anywhere in the repo); proxies follow ecosystem conventions (`HTTPS_PROXY` etc.).
 - **On Node, the application never holds a vendor credential or contacts a vendor host.** Whatever fw-server forwards onward is governed by your Fireweave project configuration and DPA.
-- Retention, deletion, and DSAR handling for data that leaves the SDK are governed by your project settings and DPA — the SDK writes nothing to disk, except what §1.3 lists for the browser.
+- Retention, deletion, and DSAR handling for data that leaves the SDK are governed by your project settings and DPA — the SDK writes nothing to disk, except what §1.3 lists for the browser and §1.4 for Dart.
