@@ -88,6 +88,13 @@ own test command and writes `compatibility-report.start.<lang>.json` (gitignored
 `tools/conformance/compare-start.mjs` validates the fixtures and aggregates reports. Format,
 operations and comparison rules: [`start/README.md`](./start/README.md).
 
+### Result cache and stream suite (`contracts/cache/`)
+
+Also outside the 65. It proves `spec/result-cache.md` (ADR-0015) with a fake fw-server, a fake clock and
+a fixed random number, so nothing waits in real time. Every SDK runs it from its own test command and
+writes `compatibility-report.cache.<lang>.json` (gitignored). Steps and comparison rules:
+[`cache/README.md`](./cache/README.md).
+
 ### Runner obligations
 
 1. Load **all** `contracts/{evaluation,context,lifecycle,faults,security,extensions}/*.json`.
@@ -216,7 +223,8 @@ done here (out of this rewrite's scope).
 
 `test-server/implementation/server.mjs` speaks the Fireweave-native remote protocol
 (`POST /v1/control-points/evaluate`) plus its admin control plane
-(`POST /_test/fault`, `/_test/flags`, `/_test/reset`). Node and Python spawn it directly (an
+(`POST /_test/fault`, `/_test/flags`, `/_test/reset`), and the change stream
+(`POST /v1/control-points/stream`, driven by `POST /_test/stream`). Node and Python spawn it directly (an
 `npm`/`bun` and a `python` toolchain both have a `node` binary available, or install one, so
 this is the norm). Go and Java's canonical CI containers
 (`golang:1.25-alpine`, `maven:3.9-eclipse-temurin-21`) do not — see the per-language runner

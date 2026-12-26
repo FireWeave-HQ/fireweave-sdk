@@ -10,12 +10,14 @@
  * Fireweave remote protocol (ADR-0005 / FireweaveRemoteAdapter):
  *   POST /v1/control-points/evaluate  — vendor-neutral evaluate (Bearer FW key)
  *   POST /v1/capture         — exposures/signals/events batch (Bearer FW key)
+ *   POST /v1/control-points/stream    — server-sent events with changed keys (Bearer FW key)
  *
  *   GET  /health                           — {"ok":true}
  * Admin control plane:
  *   POST /_test/fault        {"mode","status","delayMs","ttlRequests","applyTo","body"}
  *   POST /_test/flags        replace flags v2 success body
  *   POST /_test/definitions  replace definitions body
+ *   POST /_test/stream       {"refuse":{"status","error"}|null} | {"message":{"keys","spreadMs"}} | {"end":true}
  *   POST /_test/reset        clear faults/events, restore fixture defaults
  *   GET  /_test/events       captured batch events (insert order)
  *
@@ -73,6 +75,8 @@ export async function startTestServer(options = {}) {
     events: [],
     fwEvents: [],
     requestLog: [],
+    streamRefusal: null, // {status, error}: an old fw-server is {404, 'NOT_FOUND'}
+    streams: new Set(),
   };
 
   const expectedFwKey = options.fireweaveApiKey ?? options.projectApiKey;
@@ -330,6 +334,29 @@ export async function startTestServer(options = {}) {
     return sendJson(res, 200, { ok: true, accepted: events.length });
   };
 
+  const endStreams = () => {
+    for (const stream of state.streams) stream.end();
+  };
+
+  const handleFwStream = async (req, res) => {
+    await readBody(req);
+    state.requestLog.push({ path: '/v1/control-points/stream' });
+    const refusal = state.streamRefusal;
+    if (refusal !== null) return sendJson(res, refusal.status, { ok: false, error: refusal.error });
+    const key = extractBearer(req);
+    if (!key || (expectedFwKey !== undefined && key !== expectedFwKey)) {
+      return sendJson(res, 401, { ok: false, error: 'UNAUTHORIZED' });
+    }
+    if (!req.headers['content-type']?.startsWith('application/json')) {
+      return sendJson(res, 400, { ok: false, error: 'VALIDATION' });
+    }
+    res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache, no-transform' });
+    res.write(': ok\n\n');
+    state.streams.add(res);
+    res.on('close', () => state.streams.delete(res));
+    return undefined;
+  };
+
   const handleAdmin = async (req, res, url) => {
     if (req.method === 'GET' && url.pathname === '/_test/events') {
       return sendJson(res, 200, { events: state.events, fwEvents: state.fwEvents });
@@ -356,7 +383,16 @@ export async function startTestServer(options = {}) {
       case '/_test/definitions':
         state.definitionsBody = body;
         return sendJson(res, 200, { ok: true });
+      case '/_test/stream':
+        if (body.refuse !== undefined) state.streamRefusal = body.refuse;
+        if (body.message !== undefined) {
+          for (const stream of state.streams) stream.write(`event: change\ndata: ${JSON.stringify(body.message)}\n\n`);
+        }
+        if (body.end === true) endStreams();
+        return sendJson(res, 200, { ok: true });
       case '/_test/reset':
+        state.streamRefusal = null;
+        endStreams();
         state.fault = null;
         state.flagsBody = FIXTURES.flagsSuccess();
         state.definitionsBody = FIXTURES.definitions();
@@ -376,6 +412,7 @@ export async function startTestServer(options = {}) {
       if (path === '/health') return sendJson(res, 200, { ok: true });
       if (path.startsWith('/_test')) return handleAdmin(req, res, url);
       if (req.method === 'POST' && path === '/v1/control-points/evaluate') return handleFwEvaluate(req, res);
+      if (req.method === 'POST' && path === '/v1/control-points/stream') return handleFwStream(req, res);
       if (req.method === 'POST' && path === '/v1/capture') return handleFwCapture(req, res);
       if (req.method === 'POST' && path === '/flags') return handleFlags(req, res);
       if (req.method === 'GET' && path === '/flags/definitions') return handleDefinitions(req, res, url);

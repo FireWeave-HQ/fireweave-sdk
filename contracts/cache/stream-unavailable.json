@@ -1,0 +1,586 @@
+{
+  "schemaVersion": 1,
+  "id": "stream-unavailable",
+  "suite": "cache",
+  "description": "Without a stream the SDK works as before, with one log line.",
+  "rules": [
+    "ST-1",
+    "ST-5",
+    "ST-7",
+    "ST-8",
+    "ST-10"
+  ],
+  "profile": "server",
+  "provisional": false,
+  "cases": [
+    {
+      "name": "old-server",
+      "options": {
+        "refreshIntervalMs": 3600000,
+        "stream": true
+      },
+      "random": 0.5,
+      "steps": [
+        {
+          "do": "answer",
+          "status": 200,
+          "decisions": {
+            "a": true
+          }
+        },
+        {
+          "do": "stream-answer",
+          "status": 404,
+          "error": "NOT_FOUND"
+        },
+        {
+          "do": "advance",
+          "ms": 0,
+          "expect": {
+            "streams": 1,
+            "logLines": 1
+          }
+        },
+        {
+          "do": "read",
+          "key": "a",
+          "type": "boolean",
+          "default": false,
+          "context": {
+            "targetingKey": "u-1"
+          },
+          "expect": {
+            "value": true,
+            "reason": "TARGETING_MATCH",
+            "calls": 1
+          }
+        },
+        {
+          "do": "read",
+          "key": "a",
+          "type": "boolean",
+          "default": false,
+          "context": {
+            "targetingKey": "u-1"
+          },
+          "expect": {
+            "value": true,
+            "reason": "TARGETING_MATCH",
+            "calls": 0
+          }
+        },
+        {
+          "do": "advance",
+          "ms": 600000,
+          "expect": {
+            "calls": 0,
+            "streams": 0,
+            "logLines": 0
+          }
+        }
+      ]
+    },
+    {
+      "name": "bad-request",
+      "options": {
+        "refreshIntervalMs": 3600000,
+        "stream": true
+      },
+      "random": 0.5,
+      "steps": [
+        {
+          "do": "answer",
+          "status": 200,
+          "decisions": {
+            "a": true
+          }
+        },
+        {
+          "do": "stream-answer",
+          "status": 400,
+          "error": "VALIDATION"
+        },
+        {
+          "do": "advance",
+          "ms": 0,
+          "expect": {
+            "streams": 1,
+            "logLines": 1
+          }
+        },
+        {
+          "do": "read",
+          "key": "a",
+          "type": "boolean",
+          "default": false,
+          "context": {
+            "targetingKey": "u-1"
+          },
+          "expect": {
+            "value": true,
+            "reason": "TARGETING_MATCH",
+            "calls": 1
+          }
+        },
+        {
+          "do": "read",
+          "key": "a",
+          "type": "boolean",
+          "default": false,
+          "context": {
+            "targetingKey": "u-1"
+          },
+          "expect": {
+            "value": true,
+            "reason": "TARGETING_MATCH",
+            "calls": 0
+          }
+        },
+        {
+          "do": "advance",
+          "ms": 600000,
+          "expect": {
+            "calls": 0,
+            "streams": 0,
+            "logLines": 0
+          }
+        }
+      ]
+    },
+    {
+      "name": "unauthorized",
+      "options": {
+        "refreshIntervalMs": 3600000,
+        "stream": true
+      },
+      "random": 0.5,
+      "steps": [
+        {
+          "do": "answer",
+          "status": 200,
+          "decisions": {
+            "a": true
+          }
+        },
+        {
+          "do": "stream-answer",
+          "status": 401,
+          "error": "UNAUTHORIZED"
+        },
+        {
+          "do": "advance",
+          "ms": 0,
+          "expect": {
+            "streams": 1,
+            "logLines": 1
+          }
+        },
+        {
+          "do": "read",
+          "key": "a",
+          "type": "boolean",
+          "default": false,
+          "context": {
+            "targetingKey": "u-1"
+          },
+          "expect": {
+            "value": true,
+            "reason": "TARGETING_MATCH",
+            "calls": 1
+          }
+        },
+        {
+          "do": "read",
+          "key": "a",
+          "type": "boolean",
+          "default": false,
+          "context": {
+            "targetingKey": "u-1"
+          },
+          "expect": {
+            "value": true,
+            "reason": "TARGETING_MATCH",
+            "calls": 0
+          }
+        },
+        {
+          "do": "advance",
+          "ms": 600000,
+          "expect": {
+            "calls": 0,
+            "streams": 0,
+            "logLines": 0
+          }
+        }
+      ]
+    },
+    {
+      "name": "not-available",
+      "options": {
+        "refreshIntervalMs": 3600000,
+        "stream": true
+      },
+      "random": 0.5,
+      "steps": [
+        {
+          "do": "answer",
+          "status": 200,
+          "decisions": {
+            "a": true
+          }
+        },
+        {
+          "do": "stream-answer",
+          "status": 503,
+          "error": "STREAM_NOT_AVAILABLE"
+        },
+        {
+          "do": "advance",
+          "ms": 0,
+          "expect": {
+            "streams": 1,
+            "logLines": 1
+          }
+        },
+        {
+          "do": "read",
+          "key": "a",
+          "type": "boolean",
+          "default": false,
+          "context": {
+            "targetingKey": "u-1"
+          },
+          "expect": {
+            "value": true,
+            "reason": "TARGETING_MATCH",
+            "calls": 1
+          }
+        },
+        {
+          "do": "read",
+          "key": "a",
+          "type": "boolean",
+          "default": false,
+          "context": {
+            "targetingKey": "u-1"
+          },
+          "expect": {
+            "value": true,
+            "reason": "TARGETING_MATCH",
+            "calls": 0
+          }
+        },
+        {
+          "do": "advance",
+          "ms": 179999,
+          "expect": {
+            "streams": 0
+          }
+        },
+        {
+          "do": "advance",
+          "ms": 1,
+          "expect": {
+            "streams": 1,
+            "logLines": 0
+          }
+        }
+      ]
+    },
+    {
+      "name": "limit-reached",
+      "options": {
+        "refreshIntervalMs": 3600000,
+        "stream": true
+      },
+      "random": 0.5,
+      "steps": [
+        {
+          "do": "answer",
+          "status": 200,
+          "decisions": {
+            "a": true
+          }
+        },
+        {
+          "do": "stream-answer",
+          "status": 503,
+          "error": "STREAM_LIMIT_REACHED"
+        },
+        {
+          "do": "advance",
+          "ms": 0,
+          "expect": {
+            "streams": 1,
+            "logLines": 1
+          }
+        },
+        {
+          "do": "read",
+          "key": "a",
+          "type": "boolean",
+          "default": false,
+          "context": {
+            "targetingKey": "u-1"
+          },
+          "expect": {
+            "value": true,
+            "reason": "TARGETING_MATCH",
+            "calls": 1
+          }
+        },
+        {
+          "do": "read",
+          "key": "a",
+          "type": "boolean",
+          "default": false,
+          "context": {
+            "targetingKey": "u-1"
+          },
+          "expect": {
+            "value": true,
+            "reason": "TARGETING_MATCH",
+            "calls": 0
+          }
+        },
+        {
+          "do": "advance",
+          "ms": 179999,
+          "expect": {
+            "streams": 0
+          }
+        },
+        {
+          "do": "advance",
+          "ms": 1,
+          "expect": {
+            "streams": 1,
+            "logLines": 0
+          }
+        }
+      ]
+    },
+    {
+      "name": "bad-gateway",
+      "options": {
+        "refreshIntervalMs": 3600000,
+        "stream": true
+      },
+      "random": 0.5,
+      "steps": [
+        {
+          "do": "answer",
+          "status": 200,
+          "decisions": {
+            "a": true
+          }
+        },
+        {
+          "do": "stream-answer",
+          "status": 502,
+          "error": "UPSTREAM_ERROR"
+        },
+        {
+          "do": "advance",
+          "ms": 0,
+          "expect": {
+            "streams": 1,
+            "logLines": 1
+          }
+        },
+        {
+          "do": "read",
+          "key": "a",
+          "type": "boolean",
+          "default": false,
+          "context": {
+            "targetingKey": "u-1"
+          },
+          "expect": {
+            "value": true,
+            "reason": "TARGETING_MATCH",
+            "calls": 1
+          }
+        },
+        {
+          "do": "read",
+          "key": "a",
+          "type": "boolean",
+          "default": false,
+          "context": {
+            "targetingKey": "u-1"
+          },
+          "expect": {
+            "value": true,
+            "reason": "TARGETING_MATCH",
+            "calls": 0
+          }
+        },
+        {
+          "do": "advance",
+          "ms": 179999,
+          "expect": {
+            "streams": 0
+          }
+        },
+        {
+          "do": "advance",
+          "ms": 1,
+          "expect": {
+            "streams": 1,
+            "logLines": 0
+          }
+        }
+      ]
+    },
+    {
+      "name": "html-page",
+      "options": {
+        "refreshIntervalMs": 3600000,
+        "stream": true
+      },
+      "random": 0.5,
+      "steps": [
+        {
+          "do": "answer",
+          "status": 200,
+          "decisions": {
+            "a": true
+          }
+        },
+        {
+          "do": "stream-answer",
+          "html": true
+        },
+        {
+          "do": "advance",
+          "ms": 0,
+          "expect": {
+            "streams": 1,
+            "logLines": 1
+          }
+        },
+        {
+          "do": "read",
+          "key": "a",
+          "type": "boolean",
+          "default": false,
+          "context": {
+            "targetingKey": "u-1"
+          },
+          "expect": {
+            "value": true,
+            "reason": "TARGETING_MATCH",
+            "calls": 1
+          }
+        },
+        {
+          "do": "advance",
+          "ms": 179999,
+          "expect": {
+            "streams": 0
+          }
+        },
+        {
+          "do": "advance",
+          "ms": 1,
+          "expect": {
+            "streams": 1,
+            "logLines": 0
+          }
+        }
+      ]
+    },
+    {
+      "name": "server-stopping",
+      "options": {
+        "refreshIntervalMs": 3600000,
+        "stream": true
+      },
+      "random": 0.5,
+      "steps": [
+        {
+          "do": "stream-answer",
+          "status": 503,
+          "error": "SERVER_STOPPING"
+        },
+        {
+          "do": "advance",
+          "ms": 0,
+          "expect": {
+            "streams": 1,
+            "logLines": 0
+          }
+        },
+        {
+          "do": "advance",
+          "ms": 9999,
+          "expect": {
+            "streams": 0
+          }
+        },
+        {
+          "do": "advance",
+          "ms": 1,
+          "expect": {
+            "streams": 1,
+            "logLines": 0
+          }
+        }
+      ]
+    },
+    {
+      "name": "no-refresh-interval-no-stream",
+      "options": {
+        "stream": true
+      },
+      "steps": [
+        {
+          "do": "answer",
+          "status": 200,
+          "decisions": {
+            "a": true
+          }
+        },
+        {
+          "do": "advance",
+          "ms": 0,
+          "expect": {
+            "streams": 0,
+            "logLines": 1
+          }
+        },
+        {
+          "do": "read",
+          "key": "a",
+          "type": "boolean",
+          "default": false,
+          "context": {
+            "targetingKey": "u-1"
+          },
+          "times": 2,
+          "expect": {
+            "value": true,
+            "reason": "TARGETING_MATCH",
+            "calls": 2
+          }
+        }
+      ]
+    }
+  ],
+  "compatibility": {
+    "node": "pass",
+    "web": "not-applicable",
+    "python": "pass",
+    "go": "pass",
+    "java": "pass",
+    "rust": "pass",
+    "swift": "not-applicable",
+    "dart": "not-applicable"
+  },
+  "limitations": {
+    "web": "server fixture; this SDK keeps the results of one target",
+    "swift": "server fixture; this SDK keeps the results of one target",
+    "dart": "server fixture; this SDK keeps the results of one target"
+  }
+}

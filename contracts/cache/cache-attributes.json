@@ -1,0 +1,152 @@
+{
+  "schemaVersion": 1,
+  "id": "cache-attributes",
+  "suite": "cache",
+  "description": "The attributes are part of a result.",
+  "rules": [
+    "RC-14"
+  ],
+  "profile": "server",
+  "provisional": false,
+  "cases": [
+    {
+      "name": "two-plans",
+      "options": {
+        "refreshIntervalMs": 30000
+      },
+      "steps": [
+        {
+          "do": "answer",
+          "status": 200,
+          "decisions": {
+            "a": true
+          }
+        },
+        {
+          "do": "read",
+          "key": "a",
+          "type": "boolean",
+          "default": false,
+          "context": {
+            "targetingKey": "u-1",
+            "attributes": {
+              "plan": "pro"
+            }
+          },
+          "expect": {
+            "value": true,
+            "reason": "TARGETING_MATCH",
+            "calls": 1
+          }
+        },
+        {
+          "do": "answer",
+          "status": 200,
+          "decisions": {
+            "a": false
+          }
+        },
+        {
+          "do": "read",
+          "key": "a",
+          "type": "boolean",
+          "default": true,
+          "context": {
+            "targetingKey": "u-1",
+            "attributes": {
+              "plan": "free"
+            }
+          },
+          "expect": {
+            "value": false,
+            "reason": "TARGETING_MATCH",
+            "calls": 1
+          }
+        },
+        {
+          "do": "read",
+          "key": "a",
+          "type": "boolean",
+          "default": false,
+          "context": {
+            "targetingKey": "u-1",
+            "attributes": {
+              "plan": "pro"
+            }
+          },
+          "expect": {
+            "value": true,
+            "reason": "TARGETING_MATCH",
+            "calls": 0
+          }
+        }
+      ]
+    },
+    {
+      "name": "the-order-of-the-attributes-does-not-count",
+      "options": {
+        "refreshIntervalMs": 30000
+      },
+      "steps": [
+        {
+          "do": "answer",
+          "status": 200,
+          "decisions": {
+            "a": true
+          }
+        },
+        {
+          "do": "read",
+          "key": "a",
+          "type": "boolean",
+          "default": false,
+          "context": {
+            "targetingKey": "u-1",
+            "attributes": {
+              "plan": "pro",
+              "region": "eu"
+            }
+          },
+          "expect": {
+            "value": true,
+            "reason": "TARGETING_MATCH",
+            "calls": 1
+          }
+        },
+        {
+          "do": "read",
+          "key": "a",
+          "type": "boolean",
+          "default": false,
+          "context": {
+            "targetingKey": "u-1",
+            "attributes": {
+              "region": "eu",
+              "plan": "pro"
+            }
+          },
+          "expect": {
+            "value": true,
+            "reason": "TARGETING_MATCH",
+            "calls": 0
+          }
+        }
+      ]
+    }
+  ],
+  "compatibility": {
+    "node": "pass",
+    "web": "not-applicable",
+    "python": "pass",
+    "go": "pass",
+    "java": "pass",
+    "rust": "pass",
+    "swift": "not-applicable",
+    "dart": "not-applicable"
+  },
+  "limitations": {
+    "web": "server fixture; this SDK keeps the results of one target",
+    "swift": "server fixture; this SDK keeps the results of one target",
+    "dart": "server fixture; this SDK keeps the results of one target"
+  }
+}

@@ -20,26 +20,26 @@ Two groups of SDKs keep results in different ways:
 
 ## 1. The compatibility promise of a minor version
 
-An app that updates from 3.0 and changes no code gets the following.
+An app that updates from 3.1 and changes no code gets the following.
 
 - **[RC-1]** While the calls to fw-server succeed: the same results, the same number of calls and the
-  same timing as with 3.0. A server SDK sends one call for each read, also for two reads at the same
-  time. A client SDK that has no timer in 3.0 gets no timer.
+  same timing as with 3.1. A server SDK sends one call for each read, also for two reads at the same
+  time. A client SDK that has no timer in 3.1 gets no timer.
 - **[RC-2]** Every new behaviour comes from a new option or a new function. `refreshInterval` is, by
-  default, what 3.0 does: `0` in a server SDK, no timer on the web and in an app, 30 seconds in Dart and
+  default, what 3.1 does: `0` in a server SDK, no timer on the web and in an app, 30 seconds in Dart and
   Swift on a server. `stream` is off by default.
 - **[RC-3]** One thing changes without an option: a call that **fails** (section 3) gives the last known
   result with the reason `STALE`, while that result is younger than `maxAge` (24 hours by default).
-  3.0 gave the default with `ERROR` on a server, and gave `STALE` without an end in a client.
+  3.1 gave the default with `ERROR` on a server, and gave `STALE` without an end in a client.
 - **[RC-4]** There is no new error kind: the 15 kinds of `errors.schema.json` stay. When the last known
   result is too old, the read gives the default with the reason `ERROR` and the kind of the call that
   failed. The message says that the last known result was too old.
 - **[RC-5]** The option `sendExposure` (Node, web) does not change.
 - **[RC-6]** The Go module path stays `/v3`.
-- **[RC-7]** Dart and Swift accept each `refreshInterval` that 3.0 accepts. The limits of section 2 do
+- **[RC-7]** Dart and Swift accept each `refreshInterval` that 3.1 accepts. The limits of section 2 do
   not apply to them, and zero or less is still no timer.
 - **[RC-8]** `fw.subscribe` (web), `fw.changes` (Dart) and `fw.updates` (Swift) keep their types. They
-  fire when they fire in 3.0, and also when a refresh that comes from a new option gives a different
+  fire when they fire in 3.1, and also when a refresh that comes from a new option gives a different
   result. `onChange` is a new function.
 - **[RC-9]** Public types stay usable. A new field is optional. A new method of an interface that a
   customer can implement has a default body, or is in a second, optional interface.

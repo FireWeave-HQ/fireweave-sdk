@@ -1,0 +1,75 @@
+{
+  "schemaVersion": 1,
+  "id": "client-unauthorized",
+  "suite": "cache",
+  "description": "A 401 deletes the results.",
+  "rules": [
+    "RC-12",
+    "RC-28"
+  ],
+  "profile": "client",
+  "provisional": false,
+  "cases": [
+    {
+      "name": "on-then-401",
+      "steps": [
+        {
+          "do": "answer",
+          "status": 200,
+          "decisions": {
+            "a": true
+          }
+        },
+        {
+          "do": "load",
+          "context": {
+            "targetingKey": "u-1"
+          },
+          "expect": {
+            "calls": 1
+          }
+        },
+        {
+          "do": "answer",
+          "status": 401
+        },
+        {
+          "do": "load",
+          "context": {
+            "targetingKey": "u-1"
+          },
+          "expect": {
+            "calls": 1
+          }
+        },
+        {
+          "do": "read",
+          "key": "a",
+          "type": "boolean",
+          "default": false,
+          "expect": {
+            "value": false,
+            "calls": 0
+          }
+        }
+      ]
+    }
+  ],
+  "compatibility": {
+    "node": "not-applicable",
+    "web": "pass",
+    "python": "not-applicable",
+    "go": "not-applicable",
+    "java": "not-applicable",
+    "rust": "not-applicable",
+    "swift": "pass",
+    "dart": "pass"
+  },
+  "limitations": {
+    "node": "client fixture; this SDK keeps the results of many targets and has no timer",
+    "python": "client fixture; this SDK keeps the results of many targets and has no timer",
+    "go": "client fixture; this SDK keeps the results of many targets and has no timer",
+    "java": "client fixture; this SDK keeps the results of many targets and has no timer",
+    "rust": "client fixture; this SDK keeps the results of many targets and has no timer"
+  }
+}

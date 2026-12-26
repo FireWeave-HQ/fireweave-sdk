@@ -75,6 +75,7 @@ sdks/web/test/conformance/compatibility-report.web.json
 # "Reports"), written by each SDK's start-contracts runner on every test run.
 # Same rationale: a committed snapshot would masquerade as fresh.
 **/compatibility-report.start.*.json
+**/compatibility-report.cache.*.json
 
 # .superpowers/ holds task briefs + review diffs for this implementation
 # effort (~6 MB) — not project source, never meant to ship. A nested

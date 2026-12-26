@@ -1,0 +1,163 @@
+{
+  "schemaVersion": 1,
+  "id": "cache-max-age-for",
+  "suite": "cache",
+  "description": "maxAgeFor sets another maxAge for one control point.",
+  "rules": [
+    "RC-18"
+  ],
+  "profile": "server",
+  "provisional": false,
+  "cases": [
+    {
+      "name": "shorter-and-longer",
+      "options": {
+        "cache": {
+          "maxAgeMs": 7200000,
+          "maxAgeForMs": {
+            "short": 3600000,
+            "long": 10800000
+          }
+        }
+      },
+      "steps": [
+        {
+          "do": "answer",
+          "status": 200,
+          "decisions": {
+            "short": true,
+            "long": true,
+            "other": true
+          }
+        },
+        {
+          "do": "read",
+          "key": "short",
+          "type": "boolean",
+          "default": false,
+          "context": {
+            "targetingKey": "u-1"
+          },
+          "expect": {
+            "value": true,
+            "reason": "TARGETING_MATCH",
+            "calls": 1
+          }
+        },
+        {
+          "do": "read",
+          "key": "long",
+          "type": "boolean",
+          "default": false,
+          "context": {
+            "targetingKey": "u-1"
+          },
+          "expect": {
+            "value": true,
+            "reason": "TARGETING_MATCH",
+            "calls": 1
+          }
+        },
+        {
+          "do": "read",
+          "key": "other",
+          "type": "boolean",
+          "default": false,
+          "context": {
+            "targetingKey": "u-1"
+          },
+          "expect": {
+            "value": true,
+            "reason": "TARGETING_MATCH",
+            "calls": 1
+          }
+        },
+        {
+          "do": "answer",
+          "status": 500
+        },
+        {
+          "do": "advance",
+          "ms": 3600001
+        },
+        {
+          "do": "read",
+          "key": "short",
+          "type": "boolean",
+          "default": false,
+          "context": {
+            "targetingKey": "u-1"
+          },
+          "expect": {
+            "value": false,
+            "reason": "ERROR",
+            "errorKind": "BackendUnavailable",
+            "calls": 1
+          }
+        },
+        {
+          "do": "read",
+          "key": "other",
+          "type": "boolean",
+          "default": false,
+          "context": {
+            "targetingKey": "u-1"
+          },
+          "expect": {
+            "value": true,
+            "reason": "STALE",
+            "calls": 1
+          }
+        },
+        {
+          "do": "advance",
+          "ms": 3600000
+        },
+        {
+          "do": "read",
+          "key": "other",
+          "type": "boolean",
+          "default": false,
+          "context": {
+            "targetingKey": "u-1"
+          },
+          "expect": {
+            "value": false,
+            "reason": "ERROR",
+            "errorKind": "BackendUnavailable",
+            "calls": 1
+          }
+        },
+        {
+          "do": "read",
+          "key": "long",
+          "type": "boolean",
+          "default": false,
+          "context": {
+            "targetingKey": "u-1"
+          },
+          "expect": {
+            "value": true,
+            "reason": "STALE",
+            "calls": 1
+          }
+        }
+      ]
+    }
+  ],
+  "compatibility": {
+    "node": "pass",
+    "web": "not-applicable",
+    "python": "pass",
+    "go": "pass",
+    "java": "pass",
+    "rust": "pass",
+    "swift": "not-applicable",
+    "dart": "not-applicable"
+  },
+  "limitations": {
+    "web": "server fixture; this SDK keeps the results of one target",
+    "swift": "server fixture; this SDK keeps the results of one target",
+    "dart": "server fixture; this SDK keeps the results of one target"
+  }
+}

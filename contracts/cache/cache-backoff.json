@@ -1,0 +1,274 @@
+{
+  "schemaVersion": 1,
+  "id": "cache-backoff",
+  "suite": "cache",
+  "description": "After a failed call, reads that have a result make no call for one refreshInterval, for every target.",
+  "rules": [
+    "RC-15"
+  ],
+  "profile": "server",
+  "provisional": false,
+  "cases": [
+    {
+      "name": "all-targets-wait",
+      "options": {
+        "refreshIntervalMs": 30000
+      },
+      "steps": [
+        {
+          "do": "answer",
+          "status": 200,
+          "decisions": {
+            "a": true
+          }
+        },
+        {
+          "do": "read",
+          "key": "a",
+          "type": "boolean",
+          "default": false,
+          "context": {
+            "targetingKey": "u-1"
+          },
+          "expect": {
+            "value": true,
+            "reason": "TARGETING_MATCH",
+            "calls": 1
+          }
+        },
+        {
+          "do": "read",
+          "key": "a",
+          "type": "boolean",
+          "default": false,
+          "context": {
+            "targetingKey": "u-2"
+          },
+          "expect": {
+            "value": true,
+            "reason": "TARGETING_MATCH",
+            "calls": 1
+          }
+        },
+        {
+          "do": "advance",
+          "ms": 30001
+        },
+        {
+          "do": "answer",
+          "status": 500
+        },
+        {
+          "do": "read",
+          "key": "a",
+          "type": "boolean",
+          "default": false,
+          "context": {
+            "targetingKey": "u-1"
+          },
+          "expect": {
+            "value": true,
+            "reason": "STALE",
+            "calls": 1
+          }
+        },
+        {
+          "do": "read",
+          "key": "a",
+          "type": "boolean",
+          "default": false,
+          "context": {
+            "targetingKey": "u-1"
+          },
+          "times": 5,
+          "expect": {
+            "value": true,
+            "reason": "STALE",
+            "calls": 0
+          }
+        },
+        {
+          "do": "read",
+          "key": "a",
+          "type": "boolean",
+          "default": false,
+          "context": {
+            "targetingKey": "u-2"
+          },
+          "times": 5,
+          "expect": {
+            "value": true,
+            "reason": "STALE",
+            "calls": 0
+          }
+        },
+        {
+          "do": "read",
+          "key": "a",
+          "type": "boolean",
+          "default": false,
+          "context": {
+            "targetingKey": "u-3"
+          },
+          "expect": {
+            "value": false,
+            "reason": "ERROR",
+            "errorKind": "BackendUnavailable",
+            "calls": 1
+          }
+        },
+        {
+          "do": "advance",
+          "ms": 29999
+        },
+        {
+          "do": "read",
+          "key": "a",
+          "type": "boolean",
+          "default": false,
+          "context": {
+            "targetingKey": "u-2"
+          },
+          "expect": {
+            "value": true,
+            "reason": "STALE",
+            "calls": 0
+          }
+        },
+        {
+          "do": "advance",
+          "ms": 2
+        },
+        {
+          "do": "read",
+          "key": "a",
+          "type": "boolean",
+          "default": false,
+          "context": {
+            "targetingKey": "u-2"
+          },
+          "expect": {
+            "value": true,
+            "reason": "STALE",
+            "calls": 1
+          }
+        }
+      ]
+    },
+    {
+      "name": "a-success-ends-the-wait",
+      "options": {
+        "refreshIntervalMs": 30000
+      },
+      "steps": [
+        {
+          "do": "answer",
+          "status": 200,
+          "decisions": {
+            "a": true
+          }
+        },
+        {
+          "do": "read",
+          "key": "a",
+          "type": "boolean",
+          "default": false,
+          "context": {
+            "targetingKey": "u-1"
+          },
+          "expect": {
+            "value": true,
+            "reason": "TARGETING_MATCH",
+            "calls": 1
+          }
+        },
+        {
+          "do": "advance",
+          "ms": 30001
+        },
+        {
+          "do": "answer",
+          "status": 500
+        },
+        {
+          "do": "read",
+          "key": "a",
+          "type": "boolean",
+          "default": false,
+          "context": {
+            "targetingKey": "u-1"
+          },
+          "expect": {
+            "value": true,
+            "reason": "STALE",
+            "calls": 1
+          }
+        },
+        {
+          "do": "answer",
+          "status": 200,
+          "decisions": {
+            "a": false
+          }
+        },
+        {
+          "do": "read",
+          "key": "a",
+          "type": "boolean",
+          "default": false,
+          "context": {
+            "targetingKey": "u-1"
+          },
+          "expect": {
+            "value": true,
+            "reason": "STALE",
+            "calls": 0
+          }
+        },
+        {
+          "do": "read",
+          "key": "a",
+          "type": "boolean",
+          "default": true,
+          "context": {
+            "targetingKey": "u-2"
+          },
+          "expect": {
+            "value": false,
+            "reason": "TARGETING_MATCH",
+            "calls": 1
+          }
+        },
+        {
+          "do": "read",
+          "key": "a",
+          "type": "boolean",
+          "default": true,
+          "context": {
+            "targetingKey": "u-1"
+          },
+          "expect": {
+            "value": false,
+            "reason": "TARGETING_MATCH",
+            "calls": 1
+          }
+        }
+      ]
+    }
+  ],
+  "compatibility": {
+    "node": "pass",
+    "web": "not-applicable",
+    "python": "pass",
+    "go": "pass",
+    "java": "pass",
+    "rust": "pass",
+    "swift": "not-applicable",
+    "dart": "not-applicable"
+  },
+  "limitations": {
+    "web": "server fixture; this SDK keeps the results of one target",
+    "swift": "server fixture; this SDK keeps the results of one target",
+    "dart": "server fixture; this SDK keeps the results of one target"
+  }
+}

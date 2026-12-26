@@ -529,6 +529,8 @@ jobs:
         # Schema and cross-field checks only; each SDK's own test job runs its
         # start-contracts runner against these fixtures.
         run: node tools/conformance/compare-start.mjs
+      - name: Validate the result cache suite (contracts/cache, spec/result-cache.md)
+        run: node tools/conformance/compare-start.mjs --contracts contracts/cache
       - name: Run all seven conformance runners + comparator
         run: bash scripts/conformance-all.sh
       - name: Publish comparator summary

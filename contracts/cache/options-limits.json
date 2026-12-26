@@ -1,0 +1,181 @@
+{
+  "schemaVersion": 1,
+  "id": "options-limits",
+  "suite": "cache",
+  "description": "A value outside the limits is a Configuration error at start.",
+  "rules": [
+    "RC-10"
+  ],
+  "profile": "server",
+  "provisional": false,
+  "cases": [
+    {
+      "name": "refresh-too-short",
+      "options": {
+        "refreshIntervalMs": 29999
+      },
+      "expectStart": {
+        "errorKind": "Configuration",
+        "mentions": [
+          "refreshInterval"
+        ]
+      },
+      "steps": []
+    },
+    {
+      "name": "refresh-too-long",
+      "options": {
+        "refreshIntervalMs": 86400001
+      },
+      "expectStart": {
+        "errorKind": "Configuration",
+        "mentions": [
+          "refreshInterval"
+        ]
+      },
+      "steps": []
+    },
+    {
+      "name": "refresh-negative",
+      "options": {
+        "refreshIntervalMs": -1
+      },
+      "expectStart": {
+        "errorKind": "Configuration",
+        "mentions": [
+          "refreshInterval"
+        ]
+      },
+      "steps": []
+    },
+    {
+      "name": "max-age-too-short",
+      "options": {
+        "cache": {
+          "maxAgeMs": 59999
+        }
+      },
+      "expectStart": {
+        "errorKind": "Configuration",
+        "mentions": [
+          "maxAge"
+        ]
+      },
+      "steps": []
+    },
+    {
+      "name": "max-age-too-long",
+      "options": {
+        "cache": {
+          "maxAgeMs": 2592000001
+        }
+      },
+      "expectStart": {
+        "errorKind": "Configuration",
+        "mentions": [
+          "maxAge"
+        ]
+      },
+      "steps": []
+    },
+    {
+      "name": "max-age-for-too-short",
+      "options": {
+        "cache": {
+          "maxAgeForMs": {
+            "a": 1
+          }
+        }
+      },
+      "expectStart": {
+        "errorKind": "Configuration",
+        "mentions": [
+          "maxAgeFor"
+        ]
+      },
+      "steps": []
+    },
+    {
+      "name": "no-entries",
+      "options": {
+        "cache": {
+          "maxEntries": 0
+        }
+      },
+      "expectStart": {
+        "errorKind": "Configuration",
+        "mentions": [
+          "maxEntries"
+        ]
+      },
+      "steps": []
+    },
+    {
+      "name": "no-bytes",
+      "options": {
+        "cache": {
+          "maxBytes": 0
+        }
+      },
+      "expectStart": {
+        "errorKind": "Configuration",
+        "mentions": [
+          "maxBytes"
+        ]
+      },
+      "steps": []
+    },
+    {
+      "name": "the-limits-themselves-are-good",
+      "options": {
+        "refreshIntervalMs": 86400000,
+        "cache": {
+          "maxAgeMs": 2592000000,
+          "maxAgeForMs": {
+            "a": 60000
+          },
+          "maxEntries": 1,
+          "maxBytes": 1
+        }
+      },
+      "steps": [
+        {
+          "do": "answer",
+          "status": 200,
+          "decisions": {
+            "a": true
+          }
+        },
+        {
+          "do": "read",
+          "key": "a",
+          "type": "boolean",
+          "default": false,
+          "context": {
+            "targetingKey": "u-1"
+          },
+          "expect": {
+            "value": true,
+            "reason": "TARGETING_MATCH",
+            "calls": 1
+          }
+        }
+      ]
+    }
+  ],
+  "compatibility": {
+    "node": "pass",
+    "web": "not-applicable",
+    "python": "pass",
+    "go": "pass",
+    "java": "pass",
+    "rust": "pass",
+    "swift": "not-applicable",
+    "dart": "not-applicable"
+  },
+  "limitations": {
+    "web": "server fixture; this SDK keeps the results of one target",
+    "swift": "server fixture; this SDK keeps the results of one target",
+    "dart": "server fixture; this SDK keeps the results of one target"
+  }
+}

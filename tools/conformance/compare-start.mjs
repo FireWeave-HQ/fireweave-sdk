@@ -2,12 +2,14 @@
 /**
  * compare-start.mjs — validates contracts/start/ and aggregates the per-language
  * start-profile reports (contracts/start/README.md, spec/start-profile.md).
+ * With --contracts contracts/cache it does the same for the result cache suite
+ * (contracts/cache/README.md, spec/result-cache.md).
  *
  * Usage:
  *   node tools/conformance/compare-start.mjs [--contracts contracts/start]
  *        [--report node=sdks/node/test/conformance/compatibility-report.start.node.json ...]
  *
- * 1. Every fixture is validated against start-fixture.schema.json with the small
+ * 1. Every fixture is validated against the directory's *-fixture.schema.json with the small
  *    JSON Schema subset the schema uses (no dependency: this repo's tools stay
  *    zero-dep, like compare.mjs). Then the cross-field rules the schema cannot
  *    express: the id matches the file name, case names are unique, every
@@ -120,8 +122,10 @@ function crossChecks(fx, file, errors) {
 
 function main() {
   const args = parseArgs(process.argv.slice(2));
-  const schema = JSON.parse(readFileSync(join(args.contracts, 'start-fixture.schema.json'), 'utf8'));
-  const files = readdirSync(args.contracts).filter((f) => f.endsWith('.json') && f !== 'start-fixture.schema.json').sort();
+  const isSchema = (f) => f.endsWith('-fixture.schema.json');
+  const all = readdirSync(args.contracts).filter((f) => f.endsWith('.json')).sort();
+  const schema = JSON.parse(readFileSync(join(args.contracts, all.find(isSchema)), 'utf8'));
+  const files = all.filter((f) => !isSchema(f));
   const fixtures = [];
   const problems = [];
   for (const f of files) {
@@ -133,7 +137,7 @@ function main() {
     fixtures.push(fx);
   }
   const caseCount = fixtures.reduce((n, fx) => n + fx.cases.length, 0);
-  console.log(`start suite: ${fixtures.length} fixtures, ${caseCount} cases, ${problems.length} schema problem(s)`);
+  console.log(`${schema.properties.suite.const} suite: ${fixtures.length} fixtures, ${caseCount} cases, ${problems.length} schema problem(s)`);
   for (const p of problems) console.log(`  SCHEMA ${p}`);
   if (problems.length > 0) process.exit(2);
 

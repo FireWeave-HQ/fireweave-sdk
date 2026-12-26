@@ -1,0 +1,277 @@
+{
+  "schemaVersion": 1,
+  "id": "unchanged-3.1",
+  "suite": "cache",
+  "description": "With no option, and while the calls succeed, a server SDK does what 3.1 does: one call for each read, no timer.",
+  "rules": [
+    "RC-1",
+    "RC-2"
+  ],
+  "profile": "server",
+  "provisional": false,
+  "cases": [
+    {
+      "name": "one-call-for-each-read",
+      "steps": [
+        {
+          "do": "answer",
+          "status": 200,
+          "decisions": {
+            "a": true
+          }
+        },
+        {
+          "do": "read",
+          "key": "a",
+          "type": "boolean",
+          "default": false,
+          "context": {
+            "targetingKey": "u-1"
+          },
+          "times": 5,
+          "expect": {
+            "value": true,
+            "reason": "TARGETING_MATCH",
+            "calls": 5
+          }
+        }
+      ]
+    },
+    {
+      "name": "reads-at-the-same-time-do-not-share",
+      "steps": [
+        {
+          "do": "answer",
+          "status": 200,
+          "decisions": {
+            "a": true
+          }
+        },
+        {
+          "do": "read",
+          "key": "a",
+          "type": "boolean",
+          "default": false,
+          "context": {
+            "targetingKey": "u-1"
+          },
+          "times": 5,
+          "together": true,
+          "expect": {
+            "value": true,
+            "reason": "TARGETING_MATCH",
+            "calls": 5
+          }
+        }
+      ]
+    },
+    {
+      "name": "no-timer",
+      "steps": [
+        {
+          "do": "answer",
+          "status": 200,
+          "decisions": {
+            "a": true
+          }
+        },
+        {
+          "do": "read",
+          "key": "a",
+          "type": "boolean",
+          "default": false,
+          "context": {
+            "targetingKey": "u-1"
+          },
+          "expect": {
+            "value": true,
+            "reason": "TARGETING_MATCH",
+            "calls": 1
+          }
+        },
+        {
+          "do": "advance",
+          "ms": 90000000,
+          "expect": {
+            "calls": 0,
+            "streams": 0,
+            "logLines": 0
+          }
+        }
+      ]
+    },
+    {
+      "name": "the-next-read-sees-a-change",
+      "steps": [
+        {
+          "do": "answer",
+          "status": 200,
+          "decisions": {
+            "a": true
+          }
+        },
+        {
+          "do": "read",
+          "key": "a",
+          "type": "boolean",
+          "default": false,
+          "context": {
+            "targetingKey": "u-1"
+          },
+          "expect": {
+            "value": true,
+            "reason": "TARGETING_MATCH",
+            "calls": 1
+          }
+        },
+        {
+          "do": "answer",
+          "status": 200,
+          "decisions": {
+            "a": false
+          }
+        },
+        {
+          "do": "read",
+          "key": "a",
+          "type": "boolean",
+          "default": true,
+          "context": {
+            "targetingKey": "u-1"
+          },
+          "expect": {
+            "value": false,
+            "reason": "TARGETING_MATCH",
+            "calls": 1
+          }
+        }
+      ]
+    },
+    {
+      "name": "an-unknown-control-point-is-asked-each-time",
+      "steps": [
+        {
+          "do": "answer",
+          "status": 200,
+          "decisions": {}
+        },
+        {
+          "do": "read",
+          "key": "a",
+          "type": "boolean",
+          "default": false,
+          "context": {
+            "targetingKey": "u-1"
+          },
+          "times": 3,
+          "expect": {
+            "value": false,
+            "reason": "ERROR",
+            "errorKind": "ControlPointNotFound",
+            "calls": 3
+          }
+        }
+      ]
+    },
+    {
+      "name": "a-failure-without-an-earlier-result-gives-the-default",
+      "steps": [
+        {
+          "do": "answer",
+          "status": 500
+        },
+        {
+          "do": "read",
+          "key": "a",
+          "type": "boolean",
+          "default": false,
+          "context": {
+            "targetingKey": "u-1"
+          },
+          "times": 3,
+          "expect": {
+            "value": false,
+            "reason": "ERROR",
+            "errorKind": "BackendUnavailable",
+            "calls": 3
+          }
+        }
+      ]
+    },
+    {
+      "name": "a-wrong-type-gives-the-default",
+      "steps": [
+        {
+          "do": "answer",
+          "status": 200,
+          "decisions": {
+            "a": "text"
+          }
+        },
+        {
+          "do": "read",
+          "key": "a",
+          "type": "boolean",
+          "default": false,
+          "context": {
+            "targetingKey": "u-1"
+          },
+          "expect": {
+            "value": false,
+            "reason": "ERROR",
+            "errorKind": "TypeMismatch",
+            "calls": 1
+          }
+        }
+      ]
+    },
+    {
+      "name": "an-object-comes-back-as-it-was-sent",
+      "steps": [
+        {
+          "do": "answer",
+          "status": 200,
+          "decisions": {
+            "a": {
+              "maxItems": 50
+            }
+          }
+        },
+        {
+          "do": "read",
+          "key": "a",
+          "type": "object",
+          "default": {
+            "maxItems": 20,
+            "banner": "x"
+          },
+          "context": {
+            "targetingKey": "u-1"
+          },
+          "expect": {
+            "value": {
+              "maxItems": 50
+            },
+            "reason": "TARGETING_MATCH",
+            "calls": 1
+          }
+        }
+      ]
+    }
+  ],
+  "compatibility": {
+    "node": "pass",
+    "web": "not-applicable",
+    "python": "pass",
+    "go": "pass",
+    "java": "pass",
+    "rust": "pass",
+    "swift": "not-applicable",
+    "dart": "not-applicable"
+  },
+  "limitations": {
+    "web": "server fixture; this SDK keeps the results of one target",
+    "swift": "server fixture; this SDK keeps the results of one target",
+    "dart": "server fixture; this SDK keeps the results of one target"
+  }
+}

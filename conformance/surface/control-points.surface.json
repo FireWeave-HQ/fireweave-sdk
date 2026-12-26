@@ -31,6 +31,11 @@
       "$comment": "All four *Details are absent from every SDK today." },
     { "name": "evaluate",          "returns": "Decision", "args": ["key", "type", "default", "context?", "options?"] }
   ],
+  "serverMethods": [
+    { "name": "forTarget", "returns": "TargetControlPoints", "args": ["context"],
+      "languages": ["node", "python", "go", "java", "rust"],
+      "$comment": "spec/result-cache.md section 5: the nine methods above without context, answered from one call. Not in `methods`: the client SDKs (web, dart, swift) hold one target and do not have it." }
+  ],
   "client": {
     "methods": [
       { "name": "registerTarget", "returns": "RegisterTargetResult", "args": ["targetingKey", "options?"],
