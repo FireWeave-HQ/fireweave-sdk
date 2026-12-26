@@ -9,6 +9,7 @@ library;
 
 import 'package:fireweave/fireweave.dart';
 
+import 'cache_options.dart';
 import 'channel.dart';
 import 'core.dart';
 import 'control_points.dart';
@@ -46,6 +47,9 @@ final class ServerCore extends StartCore {
     _read,
     readHostName,
   )).value;
+
+  @override
+  bool get announcesChanges => false;
 
   @override
   FireweaveError? checkContext(EvaluationContext? context) {
@@ -145,6 +149,8 @@ Future<void> startServer({
   HttpTransport? transport,
   LogSink? log,
   Duration refreshInterval = defaultServerRefreshInterval,
+  CacheOptions? cache,
+  ResultStore? resultStore,
 }) async {
   if (!hasDartIo) {
     // dart2js and dart2wasm compile a dart:io import into run-time stubs, so
@@ -180,8 +186,20 @@ Future<void> startServer({
       config = resolved;
   }
 
+  final results = resolveResults(
+    refreshInterval: refreshInterval,
+    cache: cache,
+    defaultMaxBytes: 10000000,
+  );
+  if (results.problems.isNotEmpty) {
+    throw FireweaveError.configuration(
+      '[fireweave] ${results.problems.join('; ')}.',
+      initFatal: true,
+    );
+  }
+
   final instanceOption = sourced(instanceId, 'instanceId')?.value;
-  final signature = startSignature(config, instanceOption);
+  final signature = startSignature(config, instanceOption, results.signature);
   if (core.isActive) {
     if (signature != core.signature) {
       throw FireweaveError.configuration(
@@ -211,7 +229,6 @@ Future<void> startServer({
   if (log != null) {
     core.log = log;
   }
-  core.refreshInterval = refreshInterval;
   core.lookup = read;
   if (instanceOption != null) {
     core.instanceIdOption = instanceOption;
@@ -220,6 +237,12 @@ Future<void> startServer({
     config,
     signature,
     transport: transport,
+    results: results,
+    resultStore: resultStore,
+    environment:
+        environment ??
+        read(environmentVariable) ??
+        read(serverEnvironmentFallback),
     targetingKey: () async => core.instanceKey,
   );
   _throwIfFailed(core);
@@ -265,6 +288,10 @@ abstract final class Fireweave {
   /// is done or passes `refreshInterval: Duration.zero`. Like [log] and
   /// [transport], it is not part of the configuration check: the first
   /// start's value applies.
+  ///
+  /// [cache] says how long the last good decisions are served; a wrong value
+  /// throws. With [resultStore] a start without fw-server serves the decisions
+  /// of the run before, when `fw.instanceKey` is the same.
   static Future<void> start({
     Map<String, LocalControlPoint>? controlPoints,
     Mode? mode,
@@ -276,6 +303,8 @@ abstract final class Fireweave {
     HttpTransport? transport,
     LogSink? log,
     Duration refreshInterval = defaultServerRefreshInterval,
+    CacheOptions? cache,
+    ResultStore? resultStore,
   }) => startServer(
     controlPoints: controlPoints,
     mode: mode,
@@ -287,6 +316,8 @@ abstract final class Fireweave {
     transport: transport,
     log: log,
     refreshInterval: refreshInterval,
+    cache: cache,
+    resultStore: resultStore,
   );
 
   /// Flush and close (`fw.shutdown()`), and stop the periodic re-fetch, so
@@ -334,6 +365,9 @@ final class FireweaveServerStart {
 
   /// Every state change.
   Stream<StartState> get changes => serverCore.changes;
+
+  /// The keys of the control points whose value is different after a re-fetch.
+  Stream<Set<String>> get onChange => serverCore.changedKeys;
 
   /// What start decided and how it went. Never the key.
   FireweaveStatus get status => serverCore.status();

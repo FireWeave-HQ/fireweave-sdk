@@ -56,6 +56,7 @@ sealed class InitFireweaveOptions {
     int requestTimeoutMs = 3000,
     EvaluationContext? context,
     HttpTransport? httpTransport,
+    ResultOptions results = const ResultOptions(),
   }) => InitFireweaveRemoteOptions(
     apiKey: apiKey,
     apiUrl: apiUrl,
@@ -63,6 +64,7 @@ sealed class InitFireweaveOptions {
     requestTimeoutMs: requestTimeoutMs,
     context: context,
     httpTransport: httpTransport,
+    results: results,
   );
 
   /// Evaluate against an in-process seeded map; no network (`spec/modes.md`).
@@ -91,6 +93,7 @@ final class InitFireweaveRemoteOptions extends InitFireweaveOptions {
     this.requestTimeoutMs = 3000,
     this.context,
     this.httpTransport,
+    this.results = const ResultOptions(),
   });
 
   @override
@@ -117,6 +120,9 @@ final class InitFireweaveRemoteOptions extends InitFireweaveOptions {
   /// the browser's `fetch` on Flutter web and under `dart compile js`/`wasm`.
   /// Inject one to reuse an app's own HTTP client or, in tests, a fake.
   final HttpTransport? httpTransport;
+
+  /// How long last known results are used after a failed call.
+  final ResultOptions results;
 }
 
 final class InitFireweaveLocalOptions extends InitFireweaveOptions {
@@ -175,7 +181,10 @@ Future<FireweaveClient> _initRemote(InitFireweaveRemoteOptions options) async {
     ),
     transport: options.httpTransport,
   );
-  final runtime = FireweaveRuntime(adapter);
+  final runtime = FireweaveRuntime(
+    adapter,
+    config: RuntimeConfig(results: options.results),
+  );
   final client = FireweaveClient(runtime);
   await client.initialize(context: options.context);
   return client;

@@ -52,12 +52,17 @@ export 'src/application/ports.dart'
         PrefetchResult,
         RegisterTargetOptions,
         RegisterTargetResult,
+        ResultStore,
         TransportResponse;
+export 'src/application/result_records.dart' show ResultRecords;
 export 'src/application/runtime.dart'
     show
         FireweaveRuntime,
         LifecycleState,
+        LoadOutcome,
+        ResultOptions,
         RuntimeConfig,
+        RuntimeResults,
         defaultFlagsReadyTimeoutMs;
 export 'src/domain/context.dart'
     show

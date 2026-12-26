@@ -131,16 +131,13 @@ class FireweaveRemoteAdapter implements ControlPointsBackendAdapter {
     }
 
     final status = response.statusCode;
-    if (status >= 200 && status <= 299) {
-      // fall through to parsing
-    } else if (status == 401) {
-      throw FireweaveError(ErrorKind.authentication);
-    } else if (status == 403) {
-      throw FireweaveError(ErrorKind.authorization);
-    } else if (status == 429) {
-      throw FireweaveError(ErrorKind.rateLimited);
-    } else {
-      throw FireweaveError(ErrorKind.backendUnavailable);
+    if (status < 200 || status > 299) {
+      throw FireweaveError(switch (status) {
+        401 => ErrorKind.authentication,
+        403 => ErrorKind.authorization,
+        429 => ErrorKind.rateLimited,
+        _ => ErrorKind.backendUnavailable,
+      }, statusCode: status);
     }
 
     final Object? parsed;
@@ -222,6 +219,7 @@ class FireweaveRemoteAdapter implements ControlPointsBackendAdapter {
     final quotaLimited = data['quotaLimited'] == true;
 
     final result = <String, AdapterResolution>{};
+    final unknown = <String>{};
     for (final item in decisions) {
       if (item is! Map) {
         continue;
@@ -236,6 +234,7 @@ class FireweaveRemoteAdapter implements ControlPointsBackendAdapter {
       // time), rather than inserting a `found: false` entry — that shape is
       // reserved for InMemoryAdapter's "conditions didn't match" signal.
       if (item['found'] == false) {
+        unknown.add(controlPointKey);
         continue;
       }
       final meta = item['controlPointMetadata'];
@@ -267,6 +266,15 @@ class FireweaveRemoteAdapter implements ControlPointsBackendAdapter {
       // via the thrown error when the WHOLE batch is quota-limited and
       // returned nothing.
       throw FireweaveError.controlPointNotFound(quotaLimited: true);
+    }
+    if (quotaLimited) {
+      return PartialPrefetch(result, isUnanswered: (_) => true);
+    }
+    if (rawDecisions is! List || controlPointKeys != null) {
+      return PartialPrefetch(
+        result,
+        isUnanswered: (key) => !unknown.contains(key),
+      );
     }
     return result;
   }

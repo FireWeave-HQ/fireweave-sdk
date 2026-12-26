@@ -15,6 +15,8 @@
 /// mode-blind.
 library;
 
+import 'dart:collection';
+
 import '../domain/context.dart';
 import '../domain/decision.dart';
 import '../domain/errors.dart';
@@ -24,6 +26,31 @@ import '../domain/types.dart';
 /// Every decision the backend returned for one context, keyed by control
 /// point.
 typedef PrefetchResult = Map<String, AdapterResolution>;
+
+/// An answer that says nothing about some control points: no list of
+/// decisions, a quota limit, or a key that was asked and is missing. Their last
+/// known results stay (`spec/result-cache.md` RC-11).
+class PartialPrefetch extends MapView<String, AdapterResolution> {
+  PartialPrefetch(super.map, {required this.isUnanswered});
+
+  final bool Function(String controlPointKey) isUnanswered;
+}
+
+/// Keeps the last results on the device, so an app that starts without a
+/// network gives last known results (`spec/result-cache.md` RC-33). The package
+/// ships none; a Flutter app can back one with `shared_preferences` in a few
+/// lines. Every call may throw or never answer.
+///
+/// The text contains no key and no `targetingKey`. Store it as it is, under one
+/// name.
+abstract interface class ResultStore {
+  /// The stored text, or `null` when none is stored.
+  Future<String?> read();
+
+  Future<void> write(String results);
+
+  Future<void> delete();
+}
 
 /// Sink for the `[fireweave:local]` `registerTarget` trace line. Injectable
 /// so tests assert the call without capturing stdout, and so a host that
