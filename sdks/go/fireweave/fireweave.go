@@ -161,6 +161,7 @@ type (
 	Runtime         = application.Runtime
 	State           = application.State
 	BackendAdapter  = application.BackendAdapter
+	BulkResolver    = application.BulkResolver
 	ResolveRequest  = application.ResolveRequest
 	TargetRegistrar = application.TargetRegistrar
 )
@@ -182,6 +183,7 @@ var NewRuntime = application.NewRuntime
 type (
 	Client                = application.Client
 	ControlPoints         = application.ControlPoints
+	TargetControlPoints   = application.TargetControlPoints
 	EvaluateOptions       = application.EvaluateOptions
 	RegisterTargetOptions = application.RegisterTargetOptions
 	RegisterTargetResult  = application.RegisterTargetResult
@@ -194,6 +196,7 @@ var NewClient = application.NewClient
 type (
 	Options      = application.Options
 	LocalOptions = application.LocalOptions
+	CacheOptions = application.CacheOptions
 )
 
 // Init is the single SDK entry point (spec/modes.md). mode is required and

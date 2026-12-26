@@ -93,6 +93,10 @@ type Error struct {
 	// TargetingKeyMissing marks InvalidContext errors caused specifically by
 	// a missing targeting key.
 	TargetingKeyMissing bool
+	// Status is the HTTP status fw-server answered with, when the error comes
+	// from an answer. It stays 0 when there was no answer: no connection, a
+	// timeout, or an end before the status.
+	Status int
 
 	cause error
 }

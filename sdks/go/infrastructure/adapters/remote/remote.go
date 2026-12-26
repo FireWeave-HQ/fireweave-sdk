@@ -224,134 +224,80 @@ func (a *Adapter) status() *domain.Error {
 
 // Resolve implements domain.BackendAdapter.
 func (a *Adapter) Resolve(ctx context.Context, req domain.ResolveRequest) domain.Decision {
-	if err := a.status(); err != nil {
+	answers, quotaLimited, err := a.Ask(ctx, req.Context, req.ControlPointKey)
+	if err != nil {
 		return domain.ErrorDecision(req.ControlPointKey, req.DefaultValue, err, nil)
 	}
-	targeting := req.Context.TargetingKey
-	if targeting == "" {
-		err := domain.NewError(domain.KindInvalidContext, "targeting key missing", nil)
-		err.TargetingKeyMissing = true
-		return domain.ErrorDecision(req.ControlPointKey, req.DefaultValue, err, nil)
+	answer := answers[req.ControlPointKey]
+	answer.QuotaLimited = quotaLimited
+	return answer.Decision(req)
+}
+
+// Ask makes one evaluate call for the given control points of a target, or for
+// all of them without keys. A control point that is not in answers is one that
+// fw-server said nothing about.
+func (a *Adapter) Ask(ctx context.Context, evalCtx domain.EvaluationContext, keys ...string) (answers map[string]domain.Answer, quotaLimited bool, err *domain.Error) {
+	if err := a.status(); err != nil {
+		return nil, false, err
+	}
+	if _, err := domain.ValidateTargetingKey(evalCtx.TargetingKey, true); err != nil {
+		return nil, false, err
 	}
 
 	attrs := map[string]any{}
-	for k, v := range req.Context.Attributes {
+	for k, v := range evalCtx.Attributes {
 		if k == "groups" || k == "groupProperties" || k == domain.AttrGroups || k == domain.AttrGroupProperties ||
 			strings.HasPrefix(k, "$") || strings.HasPrefix(k, "fireweave.") {
 			continue
 		}
 		attrs[k] = v
 	}
+	groups := map[string]string{}
+	for k, v := range evalCtx.Groups() {
+		if s, ok := v.(string); ok {
+			groups[k] = s
+		}
+	}
 	body := evaluateRequest{
-		TargetingKey:     targeting,
-		ControlPointKeys: []string{req.ControlPointKey},
-	}
-	if len(attrs) > 0 {
-		body.Attributes = attrs
-	}
-	if g := req.Context.Groups(); len(g) > 0 {
-		groups := map[string]string{}
-		for k, v := range g {
-			if s, ok := v.(string); ok {
-				groups[k] = s
-			}
-		}
-		if len(groups) > 0 {
-			body.Groups = groups
-		}
+		TargetingKey:     evalCtx.TargetingKey,
+		Attributes:       attrs,
+		Groups:           groups,
+		GroupProperties:  evalCtx.GroupProperties(),
+		ControlPointKeys: keys,
 	}
 
 	var resp evaluateResponse
-	if err := a.postJSON(ctx, evaluatePath, body, &resp); err != nil {
-		return domain.ErrorDecision(req.ControlPointKey, req.DefaultValue, err, nil)
-	}
-	var item *decisionItem
-	for i := range resp.Decisions {
-		if resp.Decisions[i].ControlPointKey == req.ControlPointKey {
-			item = &resp.Decisions[i]
-			break
-		}
-	}
-	if item == nil || !item.Found {
-		extra := map[string]any{}
-		if resp.QuotaLimited {
-			extra[domain.MetaQuotaLimited] = true
-		}
-		return domain.ErrorDecision(req.ControlPointKey, req.DefaultValue, domain.NewError(domain.KindControlPointNotFound, "", nil), extra)
-	}
-	meta := map[string]any{}
-	for k, v := range item.ControlPointMetadata {
-		meta[k] = v
-	}
-	if resp.QuotaLimited {
-		meta[domain.MetaQuotaLimited] = true
-	}
-	if req.IncludePayload && item.Payload != nil {
-		if s, ok := payloadString(item.Payload); ok {
-			meta[domain.MetaPayload] = s
-		}
-	}
-	reason := domain.Reason(item.Reason)
-	if reason == "" {
-		reason = domain.ReasonTargetingMatch
-	}
-	variant := ""
-	if item.Variant != nil {
-		variant = *item.Variant
-	}
-	value := item.Value
-	if req.Type == domain.FlagTypeNumber {
-		value = numberValue(value)
-	}
-	return domain.Decision{
-		ControlPointKey: req.ControlPointKey,
-		Value:           value,
-		Variant:         variant,
-		Reason:          reason,
-		Metadata:        meta,
-	}
-}
-
-// numberValue preserves integral wire values EXACTLY for NUMBER-typed
-// flags (contracts/evaluation/eval-int-beyond-safe-integer.json), mirroring
-// infrastructure/adapters/inmemory's convertValue fix and rationale: since
-// postJSON now decodes with json.Decoder.UseNumber (below), a NUMBER-typed
-// item.Value arrives as json.Number rather than a lossy float64 — this
-// converts it to int64 when it fits exactly, falling back to float64 only
-// for genuinely fractional wire values.
-func numberValue(v any) any {
-	n, ok := v.(json.Number)
-	if !ok {
-		return v
-	}
-	if i, err := n.Int64(); err == nil {
-		return i
-	}
-	if f, err := n.Float64(); err == nil {
-		return f
-	}
-	return v
-}
-
-// payloadString renders a wire payload as the fireweave.payload metadata
-// string. A payload that arrives as a raw JSON string (spec/remote-evaluate.
-// schema.json's payload field is unconstrained jsonValue; node's ports.ts
-// documents it explicitly: "object or pre-serialized JSON string" — and
-// json.Decoder.UseNumber above only affects numbers, so a string wire value
-// decodes to a plain Go string here) is passed through VERBATIM, mirroring
-// node (runtime.ts) and python (runtime.py)'s identical ternary — re-
-// serializing it would double-encode ("\"{...}\"" instead of "{...}").
-// Every other JSON shape is serialized via encoding/json.Marshal, matching
-// infrastructure/adapters/inmemory's payloadString.
-func payloadString(payload any) (string, bool) {
-	if s, ok := payload.(string); ok {
-		return s, true
-	}
-	b, err := json.Marshal(payload)
+	status, err := a.postJSON(ctx, evaluatePath, body, &resp)
 	if err != nil {
-		return "", false
+		return nil, false, err
 	}
-	return string(b), true
+	if status >= 300 {
+		resp.Decisions = nil // a redirect without a target is no result (RC-11)
+	}
+	if resp.Decisions == nil && len(keys) == 0 {
+		err := domain.NewError(domain.KindMalformedResponse, "", nil)
+		err.Status = status
+		return nil, false, err
+	}
+	answers = make(map[string]domain.Answer, len(resp.Decisions))
+	for _, item := range resp.Decisions {
+		if _, twice := answers[item.ControlPointKey]; twice {
+			continue
+		}
+		answer := domain.Answer{QuotaLimited: resp.QuotaLimited}
+		if item.Found {
+			answer.Found = true
+			answer.Value = item.Value
+			answer.Reason = domain.Reason(item.Reason)
+			answer.Metadata = item.ControlPointMetadata
+			answer.Payload = item.Payload
+			if item.Variant != nil {
+				answer.Variant = *item.Variant
+			}
+		}
+		answers[item.ControlPointKey] = answer
+	}
+	return answers, resp.QuotaLimited, nil
 }
 
 // RegisterTarget implements domain.TargetRegistrar: POST
@@ -380,7 +326,7 @@ func (a *Adapter) RegisterTarget(ctx context.Context, targetingKey string, opts 
 
 	var lastErr *domain.Error
 	for attempt := 0; attempt < 2; attempt++ {
-		if err := a.postJSON(ctx, registerTargetPath, body, nil); err != nil {
+		if _, err := a.postJSON(ctx, registerTargetPath, body, nil); err != nil {
 			lastErr = err
 			if !domain.Retryable(err.Kind) {
 				break
@@ -413,10 +359,12 @@ func (a *Adapter) Close(ctx context.Context) error {
 	return nil
 }
 
-func (a *Adapter) postJSON(ctx context.Context, path string, body any, out any) *domain.Error {
+// postJSON returns the status of an answer. Each error that comes from an
+// answer has its status too (domain.Error.Status).
+func (a *Adapter) postJSON(ctx context.Context, path string, body any, out any) (int, *domain.Error) {
 	raw, err := json.Marshal(body)
 	if err != nil {
-		return domain.NewError(domain.KindInternal, "", err)
+		return 0, domain.NewError(domain.KindInternal, "", err)
 	}
 
 	// Derive a per-request deadline from the configured RequestTimeout
@@ -440,44 +388,49 @@ func (a *Adapter) postJSON(ctx context.Context, path string, body any, out any) 
 
 	req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, a.baseURL+path, bytes.NewReader(raw))
 	if err != nil {
-		return domain.NewError(domain.KindNetwork, "", err)
+		return 0, domain.NewError(domain.KindNetwork, "", err)
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+a.apiKey)
 	resp, err := a.client.Do(req)
+	failed := func(kind domain.ErrorKind, cause error) *domain.Error {
+		e := domain.NewError(kind, "", cause)
+		if resp != nil {
+			e.Status = resp.StatusCode
+		}
+		return e
+	}
 	if err != nil {
 		if reqCtx.Err() != nil {
-			return domain.NewError(domain.KindTimeout, "", err)
+			return 0, failed(domain.KindTimeout, err)
 		}
-		return domain.NewError(domain.KindNetwork, "", err)
+		return 0, failed(domain.KindNetwork, err)
 	}
 	defer resp.Body.Close()
 	data, _ := io.ReadAll(resp.Body)
 	switch {
 	case resp.StatusCode == 401:
-		return domain.NewError(domain.KindAuthentication, "", nil)
+		return 0, failed(domain.KindAuthentication, nil)
 	case resp.StatusCode == 403:
-		return domain.NewError(domain.KindAuthorization, "", nil)
+		return 0, failed(domain.KindAuthorization, nil)
 	case resp.StatusCode == 429:
-		return domain.NewError(domain.KindRateLimited, "", nil)
-	case resp.StatusCode >= 500:
-		return domain.NewError(domain.KindBackendUnavailable, "", nil)
+		return 0, failed(domain.KindRateLimited, nil)
 	case resp.StatusCode >= 400:
-		return domain.NewError(domain.KindBackendUnavailable, "", nil)
+		return 0, failed(domain.KindBackendUnavailable, nil)
 	}
 	if out != nil {
 		// UseNumber preserves integral wire values exactly (task-10b item
-		// 2's remote-adapter parity check — see numberValue above): the
+		// 2's remote-adapter parity check — see domain's numberValue): the
 		// default json.Unmarshal decodes every JSON number into float64,
 		// which would silently round a NUMBER-typed value beyond 2^53-1
 		// the same way inmemory's convertValue used to.
 		dec := json.NewDecoder(bytes.NewReader(data))
 		dec.UseNumber()
 		if err := dec.Decode(out); err != nil {
-			return domain.NewError(domain.KindMalformedResponse, "", err)
+			return 0, failed(domain.KindMalformedResponse, err)
 		}
 	}
-	return nil
+	return resp.StatusCode, nil
 }
 
 func isLoopback(host string) bool {

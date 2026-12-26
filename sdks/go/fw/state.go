@@ -20,11 +20,13 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/url"
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/FireWeave-HQ/fireweave-sdk/sdks/go/v3/fireweave"
 )
@@ -57,6 +59,30 @@ type Options struct {
 	// and the local registerTarget trace at Info. Default: slog.Default(),
 	// resolved at each line. Not part of the idempotency check.
 	Log *slog.Logger
+
+	// RefreshInterval is how long a read uses a result from memory. Nil or 0:
+	// one call for each read (nil with Stream: 30 seconds). Otherwise 30
+	// seconds to 24 hours: a change then arrives at the first read after that
+	// time, or sooner with Stream.
+	RefreshInterval *time.Duration
+	// Stream keeps one connection to fw-server that announces each change, so a
+	// result is asked again about 1 second after its change. It ends at
+	// Shutdown.
+	Stream bool
+	// Cache sets the limits of the results in memory, which reads use when a
+	// call fails.
+	Cache fireweave.CacheOptions
+}
+
+// refreshInterval is the one that applies: Stream alone means 30 seconds.
+func (o Options) refreshInterval() time.Duration {
+	switch {
+	case o.RefreshInterval != nil:
+		return *o.RefreshInterval
+	case o.Stream:
+		return 30 * time.Second
+	}
+	return 0
 }
 
 // State is where the singleton is in its life.
@@ -79,14 +105,18 @@ type signature struct {
 	allowedHosts  string
 	instanceID    string
 	controlPoints string
+	// Remote mode only: local mode has no results to keep.
+	refreshInterval time.Duration
+	stream          bool
+	cache           string
 }
 
-func signatureOf(r resolved, instanceID string) signature {
+func signatureOf(r resolved, opts Options) signature {
 	sig := signature{
 		mode:         r.mode,
 		url:          r.url,
 		allowedHosts: strings.Join(r.allowedHosts, ","),
-		instanceID:   strings.TrimSpace(instanceID),
+		instanceID:   strings.TrimSpace(opts.InstanceID),
 	}
 	if r.key != "" {
 		sum := sha256.Sum256([]byte(r.key))
@@ -94,6 +124,10 @@ func signatureOf(r resolved, instanceID string) signature {
 	}
 	if r.mode == ModeLocal {
 		sig.controlPoints = controlPointsSignature(r.controlPoints)
+	} else {
+		sig.refreshInterval = opts.refreshInterval()
+		sig.stream = opts.Stream
+		sig.cache = fmt.Sprint(opts.Cache)
 	}
 	return sig
 }
@@ -112,6 +146,9 @@ func (s signature) differs(o signature) []string {
 	add(s.allowedHosts != o.allowedHosts, "allowed hosts")
 	add(s.instanceID != o.instanceID, "instance id")
 	add(s.controlPoints != o.controlPoints, "controlPoints")
+	add(s.refreshInterval != o.refreshInterval, "RefreshInterval")
+	add(s.stream != o.stream, "Stream")
+	add(s.cache != o.cache, "Cache")
 	return out
 }
 
@@ -221,19 +258,29 @@ func localLine(r resolved) string {
 	return "[fireweave:local] Local mode (" + why + "). Serving " + strconv.Itoa(n) + " " + noun + " from your control points; nothing is sent to fw-server."
 }
 
-func initOptions(r resolved) fireweave.Options {
+// warnSink routes the core's line about the change stream through the current
+// logger, once for the life of the process.
+func warnSink(line string) {
+	st.mu.Lock()
+	lines := st.warnOnceLocked(nil, line)
+	logger := st.loggerLocked()
+	st.mu.Unlock()
+	emit(logger, lines)
+}
+
+func initOptions(r resolved, opts Options) fireweave.Options {
+	// The core checks the result options in each mode.
+	out := fireweave.Options{RefreshInterval: opts.RefreshInterval, Stream: opts.Stream, Cache: opts.Cache, Log: warnSink}
 	if r.mode == ModeLocal {
-		return fireweave.Options{
-			Mode:  fireweave.ModeLocal,
-			Local: &fireweave.LocalOptions{ControlPoints: localSeeds(r.controlPoints), Log: infoSink},
-		}
+		out.Mode = fireweave.ModeLocal
+		out.Local = &fireweave.LocalOptions{ControlPoints: localSeeds(r.controlPoints), Log: infoSink}
+		return out
 	}
-	return fireweave.Options{
-		Mode:         fireweave.ModeRemote,
-		APIKey:       r.key,
-		APIURL:       r.url,
-		AllowedHosts: r.allowedHosts,
-	}
+	out.Mode = fireweave.ModeRemote
+	out.APIKey = r.key
+	out.APIURL = r.url
+	out.AllowedHosts = r.allowedHosts
+	return out
 }
 
 func asFireweaveError(err error) *fireweave.Error {
@@ -265,7 +312,7 @@ func (s *singleton) startLocked(opts Options, implicit bool) ([]logLine, *firewe
 		}
 		return lines, err
 	}
-	sig := signatureOf(r, opts.InstanceID)
+	sig := signatureOf(r, opts)
 
 	if s.state == StateReady {
 		diff := s.sig.differs(sig)
@@ -290,7 +337,11 @@ func (s *singleton) startLocked(opts Options, implicit bool) ([]logLine, *firewe
 		s.logger = opts.Log
 	}
 
-	client, initErr := fireweave.Init(initOptions(r))
+	// A read can only run after this start published client under mu.
+	var client *fireweave.Client
+	core := initOptions(r, opts)
+	core.OnFailedCall = func(err *fireweave.Error) { observeRemote(client, err) }
+	client, initErr := fireweave.Init(core)
 	if initErr != nil {
 		fwErr := asFireweaveError(initErr)
 		s.state, s.err, s.implicitTried = StateFailed, fwErr, true
@@ -401,9 +452,21 @@ func (forwarder) Resolve(ctx context.Context, req fireweave.ResolveRequest) fire
 	if err != nil {
 		return fireweave.ErrorDecision(req.ControlPointKey, req.DefaultValue, err, nil)
 	}
-	d := client.Runtime().Evaluate(ctx, req)
-	observeRemote(client, d.Error)
-	return d
+	return client.Runtime().Evaluate(ctx, req)
+}
+
+func (forwarder) ResolveAll(ctx context.Context, evalCtx fireweave.EvaluationContext) func(fireweave.ResolveRequest) fireweave.Decision {
+	client, err := acquire("", false)
+	if err != nil {
+		return func(req fireweave.ResolveRequest) fireweave.Decision {
+			return fireweave.ErrorDecision(req.ControlPointKey, req.DefaultValue, err, nil)
+		}
+	}
+	read := client.Runtime().ForTarget(ctx, evalCtx)
+	return func(req fireweave.ResolveRequest) fireweave.Decision {
+		_, _ = acquire(req.ControlPointKey, true) // the local mode warning about a missing key
+		return read(req)
+	}
 }
 
 func (forwarder) RegisterTarget(ctx context.Context, targetingKey string, opts fireweave.RegisterTargetOptions) fireweave.RegisterTargetResult {
@@ -416,6 +479,8 @@ func (forwarder) RegisterTarget(ctx context.Context, targetingKey string, opts f
 	return res
 }
 
+const lastKnown = "Reads serve the last known results, or their defaults where there is none"
+
 // remoteFailureLine is the one line logged for a kind of fw-server failure
 // (SP-27), or "" for a kind that is not one. It names the key's source or the
 // endpoint and its host, never the key: a revoked key must not look like a
@@ -426,15 +491,15 @@ func remoteFailureLine(kind fireweave.ErrorKind, r *resolved) string {
 		host = u.Hostname()
 	}
 	unreachable := func(why string) string {
-		return "[fireweave] Could not reach fw-server at " + host + " (endpoint from " + r.urlSource + "): " + why + ". Reads serve their defaults until a later request succeeds."
+		return "[fireweave] Could not reach fw-server at " + host + " (endpoint from " + r.urlSource + "): " + why + ". " + lastKnown + " until a later request succeeds."
 	}
 	switch kind {
 	case fireweave.KindAuthentication:
 		return "[fireweave] fw-server at " + host + " rejected the key from " + r.keySource + " (HTTP 401): it is wrong, revoked or from another project. Reads serve their defaults."
 	case fireweave.KindAuthorization:
-		return "[fireweave] fw-server at " + host + " refused the key from " + r.keySource + " for this project or environment (HTTP 403). Reads serve their defaults."
+		return "[fireweave] fw-server at " + host + " refused the key from " + r.keySource + " for this project or environment (HTTP 403). " + lastKnown + "."
 	case fireweave.KindRateLimited:
-		return "[fireweave] fw-server at " + host + " rate-limited the key from " + r.keySource + " (HTTP 429). Reads serve their defaults until a later request succeeds."
+		return "[fireweave] fw-server at " + host + " rate-limited the key from " + r.keySource + " (HTTP 429). " + lastKnown + " until a later request succeeds."
 	case fireweave.KindNetwork:
 		return unreachable("the connection failed (offline, a firewall, or the wrong endpoint)")
 	case fireweave.KindTimeout:
@@ -445,10 +510,10 @@ func remoteFailureLine(kind fireweave.ErrorKind, r *resolved) string {
 	return ""
 }
 
-// observeRemote records a remote failure a read or Identify saw through the
-// forwarder: Status().LastErrorKind takes its kind, and the first failure of
-// each kind in the process logs one Warn line. It changes nothing about the
-// call's result.
+// observeRemote records a failed call of a read or Identify through the
+// forwarder, also when the read got a last known result: Status().LastErrorKind
+// takes its kind, and the first failure of each kind in the process logs one
+// Warn line. It changes nothing about the call's result.
 func observeRemote(client *fireweave.Client, err *fireweave.Error) {
 	if err == nil {
 		return
@@ -483,6 +548,7 @@ func (forwarder) Close(context.Context) error { return nil }
 
 var (
 	_ fireweave.BackendAdapter  = forwarder{}
+	_ fireweave.BulkResolver    = forwarder{}
 	_ fireweave.TargetRegistrar = forwarder{}
 )
 

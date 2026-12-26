@@ -54,6 +54,7 @@ type Runtime struct {
 	limits              domain.Limits
 	requireTargetingKey bool
 	globalCtx           domain.EvaluationContext
+	results             *resultCache // where reads get their results; nil: the adapter
 
 	mu       sync.RWMutex // guards state + fatalErr
 	initMu   sync.Mutex   // serializes Initialize
@@ -138,33 +139,92 @@ func (r *Runtime) Initialize(ctx context.Context) error {
 // degrades to the caller's default on the first failure; only once all four
 // pass does this reach the adapter (the one I/O call here).
 func (r *Runtime) Evaluate(ctx context.Context, req ResolveRequest) domain.Decision {
-	key, keyErr := domain.ValidateControlPointKey(req.ControlPointKey)
-	if keyErr != nil {
-		return domain.ErrorDecision(req.ControlPointKey, req.DefaultValue, keyErr, nil)
+	key, invalid := validateRead(req)
+	if invalid != nil {
+		return domain.ErrorDecision(req.ControlPointKey, req.DefaultValue, invalid, nil)
 	}
-
-	if _, defErr := domain.ValidateDefaultValue(req.Type, req.DefaultValue); defErr != nil {
-		return domain.ErrorDecision(key, req.DefaultValue, defErr, nil)
+	canonical, err := r.readContext(req.Context)
+	if err != nil {
+		return domain.ErrorDecision(key, req.DefaultValue, err, nil)
 	}
-
-	merged := domain.MergeContexts(r.globalCtx, req.Context)
-	canonical, ctxErr := domain.ValidateContext(merged, r.limits, r.requireTargetingKey)
-	if ctxErr != nil {
-		return domain.ErrorDecision(key, req.DefaultValue, ctxErr, nil)
-	}
-
-	switch r.State() {
-	case StateReady, StateStale:
-		// proceed
-	case StateShutdown:
-		return domain.ErrorDecision(key, req.DefaultValue, domain.NewError(domain.KindAlreadyClosed, "", nil), nil)
-	default:
-		return domain.ErrorDecision(key, req.DefaultValue, domain.NewError(domain.KindNotReady, "", nil), nil)
-	}
-
 	req.ControlPointKey = key
 	req.Context = canonical
-	d := r.adapter.Resolve(ctx, req)
+	if r.results != nil {
+		return withErrorKind(r.results.Resolve(ctx, req), key)
+	}
+	return withErrorKind(r.adapter.Resolve(ctx, req), key)
+}
+
+// ForTarget resolves all control points of one target with one call
+// (spec/result-cache.md section 5). The returned function answers each read
+// from that call, and its values never change; the Context of its request does
+// not count. A failure is in its decisions.
+func (r *Runtime) ForTarget(ctx context.Context, evalCtx domain.EvaluationContext) func(ResolveRequest) domain.Decision {
+	canonical, err := r.readContext(evalCtx)
+	var read func(ResolveRequest) domain.Decision
+	if err == nil {
+		bulk, ok := r.bulkResolver()
+		if ok {
+			read = bulk.ResolveAll(ctx, canonical)
+		} else {
+			err = domain.NewError(domain.KindUnsupportedCapability, "", nil)
+		}
+	}
+	return func(req ResolveRequest) domain.Decision {
+		key, failed := validateRead(req)
+		if failed == nil {
+			failed = err
+		}
+		if failed != nil {
+			return domain.ErrorDecision(req.ControlPointKey, req.DefaultValue, failed, nil)
+		}
+		return withErrorKind(read(req), key)
+	}
+}
+
+func (r *Runtime) bulkResolver() (domain.BulkResolver, bool) {
+	if r.results != nil {
+		return r.results, true
+	}
+	if remote, ok := r.adapter.(asker); ok {
+		// A runtime that was built by hand has no cache: this one has only this answer.
+		interval, limits, _ := domain.ResolveResultOptions(nil, false, domain.CacheOptions{})
+		return newResultCache(remote, interval, limits, nil), true
+	}
+	bulk, ok := r.adapter.(domain.BulkResolver)
+	return bulk, ok
+}
+
+// validateRead is steps 1 and 2 of the validation: the key, then the default
+// against the type.
+func validateRead(req ResolveRequest) (string, *domain.Error) {
+	key, err := domain.ValidateControlPointKey(req.ControlPointKey)
+	if err == nil {
+		_, err = domain.ValidateDefaultValue(req.Type, req.DefaultValue)
+	}
+	return key, err
+}
+
+// readContext is steps 3 and 4 of the validation: the context, then the
+// lifecycle.
+func (r *Runtime) readContext(evalCtx domain.EvaluationContext) (domain.EvaluationContext, *domain.Error) {
+	merged := domain.MergeContexts(r.globalCtx, evalCtx)
+	canonical, err := domain.ValidateContext(merged, r.limits, r.requireTargetingKey)
+	if err != nil {
+		return canonical, err
+	}
+	switch r.State() {
+	case StateReady, StateStale:
+		return canonical, nil
+	case StateShutdown:
+		return canonical, domain.NewError(domain.KindAlreadyClosed, "", nil)
+	default:
+		return canonical, domain.NewError(domain.KindNotReady, "", nil)
+	}
+}
+
+// withErrorKind completes the decision of an adapter.
+func withErrorKind(d domain.Decision, key string) domain.Decision {
 	if d.ControlPointKey == "" {
 		d.ControlPointKey = key
 	}

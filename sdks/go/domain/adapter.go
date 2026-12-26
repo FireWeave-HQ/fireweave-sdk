@@ -56,6 +56,15 @@ type BackendAdapter interface {
 	Close(ctx context.Context) error
 }
 
+// BulkResolver is optionally implemented by adapters that can resolve all
+// control points of one target at once, for ControlPoints.ForTarget. The
+// returned function answers a read from that one result (the Context of its
+// request does not count). It makes no call and is safe for concurrent use. A
+// failure is in its decisions, as with Resolve.
+type BulkResolver interface {
+	ResolveAll(ctx context.Context, evalCtx EvaluationContext) func(req ResolveRequest) Decision
+}
+
 // RegisterTargetOptions carries the optional fields for
 // POST /v1/targets/register (spec/remote-register-target.schema.json).
 type RegisterTargetOptions struct {

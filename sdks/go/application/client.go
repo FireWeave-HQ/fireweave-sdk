@@ -185,6 +185,92 @@ func (cp *ControlPoints) GetObjectDetails(controlPointKey string, defaultValue a
 	return cp.Evaluate(controlPointKey, domain.FlagTypeObject, defaultValue, evalCtx, nil)
 }
 
+// ForTarget asks for all control points of one target with one call, for a page
+// that reads many of them:
+//
+//	cp := client.ControlPoints().ForTarget(ctx, &user)
+//	if cp.GetBooleanValue("new-checkout", false) { … }
+//
+// It never fails: after a failed call the reads give the last known results, or
+// the defaults. ctx bounds the call; ctx and evalCtx may be nil.
+func (cp *ControlPoints) ForTarget(ctx context.Context, evalCtx *domain.EvaluationContext) *TargetControlPoints {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	var ec domain.EvaluationContext
+	if evalCtx != nil {
+		ec = *evalCtx
+	}
+	return &TargetControlPoints{read: cp.c.runtime.ForTarget(ctx, ec)}
+}
+
+// TargetControlPoints has the results of one ControlPoints.ForTarget call: the
+// nine read methods without a context. They answer at once, and their values
+// never change, so one page never shows two values of one control point. Safe
+// for concurrent use.
+type TargetControlPoints struct {
+	read func(ResolveRequest) domain.Decision
+}
+
+// Evaluate returns the full Decision. opts may be nil.
+func (t *TargetControlPoints) Evaluate(controlPointKey string, flagType domain.FlagType, defaultValue any, opts *EvaluateOptions) domain.Decision {
+	return t.read(ResolveRequest{
+		ControlPointKey: controlPointKey,
+		Type:            flagType,
+		DefaultValue:    defaultValue,
+		IncludePayload:  opts != nil && opts.IncludePayload,
+	})
+}
+
+// GetBooleanValue returns the boolean value.
+func (t *TargetControlPoints) GetBooleanValue(controlPointKey string, defaultValue bool) bool {
+	if v, ok := t.GetBooleanDetails(controlPointKey, defaultValue).Value.(bool); ok {
+		return v
+	}
+	return defaultValue
+}
+
+// GetStringValue returns the string value.
+func (t *TargetControlPoints) GetStringValue(controlPointKey string, defaultValue string) string {
+	if v, ok := t.GetStringDetails(controlPointKey, defaultValue).Value.(string); ok {
+		return v
+	}
+	return defaultValue
+}
+
+// GetNumberValue returns the number value.
+func (t *TargetControlPoints) GetNumberValue(controlPointKey string, defaultValue float64) float64 {
+	if v, ok := asFloat64(t.GetNumberDetails(controlPointKey, defaultValue).Value); ok {
+		return v
+	}
+	return defaultValue
+}
+
+// GetObjectValue returns the JSON object or array value.
+func (t *TargetControlPoints) GetObjectValue(controlPointKey string, defaultValue any) any {
+	return t.GetObjectDetails(controlPointKey, defaultValue).Value
+}
+
+// GetBooleanDetails returns the full Decision for a boolean control point.
+func (t *TargetControlPoints) GetBooleanDetails(controlPointKey string, defaultValue bool) domain.Decision {
+	return t.Evaluate(controlPointKey, domain.FlagTypeBoolean, defaultValue, nil)
+}
+
+// GetStringDetails returns the full Decision for a string control point.
+func (t *TargetControlPoints) GetStringDetails(controlPointKey string, defaultValue string) domain.Decision {
+	return t.Evaluate(controlPointKey, domain.FlagTypeString, defaultValue, nil)
+}
+
+// GetNumberDetails returns the full Decision for a number control point.
+func (t *TargetControlPoints) GetNumberDetails(controlPointKey string, defaultValue float64) domain.Decision {
+	return t.Evaluate(controlPointKey, domain.FlagTypeNumber, defaultValue, nil)
+}
+
+// GetObjectDetails returns the full Decision for an object control point.
+func (t *TargetControlPoints) GetObjectDetails(controlPointKey string, defaultValue any) domain.Decision {
+	return t.Evaluate(controlPointKey, domain.FlagTypeObject, defaultValue, nil)
+}
+
 func asFloat64(v any) (float64, bool) {
 	switch t := v.(type) {
 	case float64:

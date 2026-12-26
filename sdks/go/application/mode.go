@@ -2,6 +2,8 @@ package application
 
 import (
 	"context"
+	"net/http"
+	"time"
 
 	"github.com/FireWeave-HQ/fireweave-sdk/sdks/go/v3/domain"
 	"github.com/FireWeave-HQ/fireweave-sdk/sdks/go/v3/infrastructure/adapters/local"
@@ -64,6 +66,28 @@ type Options struct {
 
 	// Local mode (spec/modes.md): optional; nil behaves like an empty seed map.
 	Local *LocalOptions
+
+	// Results in memory and the change stream (spec/result-cache.md); remote
+	// mode only, but a wrong value is an error in each mode.
+
+	// RefreshInterval is how long a read uses a result from memory. Nil or 0:
+	// one call for each read (nil with Stream: 30 seconds). Otherwise 30
+	// seconds to 24 hours: a change then arrives at the first read after that
+	// time, or sooner with Stream.
+	RefreshInterval *time.Duration
+	// Stream keeps one connection to fw-server that announces each change, so a
+	// result is asked again about 1 second after its change. It ends at
+	// Runtime().Shutdown.
+	Stream bool
+	// Cache sets the limits of the results in memory, which reads use when a
+	// call fails.
+	Cache CacheOptions
+	// Log is the sink for the one line about a change stream that is not
+	// available. Default: log.Print.
+	Log func(string)
+	// OnFailedCall hears of each evaluate call that failed, also when the read
+	// gets the last known result. It runs in the goroutine of the read.
+	OnFailedCall func(*domain.Error)
 }
 
 // Init builds the adapter matching options.Mode and brings a Client to
@@ -75,6 +99,7 @@ type Options struct {
 //   - mode "remote" with apiKey or apiUrl missing/blank
 //   - apiUrl fails the host allowlist
 //   - mode "local" with credentials supplied
+//   - an option of the result cache outside its limits (spec/result-cache.md)
 //
 // The first, second and fourth rows are domain.ValidateInitOptions's job;
 // the third is validated downstream, when Runtime.Initialize brings the
@@ -83,10 +108,14 @@ func Init(options Options) (*Client, error) {
 	if err := domain.ValidateInitOptions(options.Mode, options.APIKey, options.APIURL); err != nil {
 		return nil, err
 	}
+	interval, limits, err := domain.ResolveResultOptions(options.RefreshInterval, options.Stream, options.Cache)
+	if err != nil {
+		return nil, err
+	}
 	if options.Mode == domain.ModeLocal {
 		return initLocal(options)
 	}
-	return initRemote(options)
+	return initRemote(options, interval, limits, seams{})
 }
 
 func initLocal(options Options) (*Client, error) {
@@ -106,13 +135,22 @@ func initLocal(options Options) (*Client, error) {
 	return NewClient(runtime), nil
 }
 
-func initRemote(options Options) (*Client, error) {
+// seams are the parts of remote mode that a test replaces.
+type seams struct {
+	httpClient *http.Client  // nil: the adapter's own
+	timeout    time.Duration // of an evaluate call; 0: the adapter's default
+}
+
+func initRemote(options Options, interval time.Duration, limits CacheOptions, test seams) (*Client, error) {
 	adapter := remote.New(remote.Config{
-		APIURL:       options.APIURL,
-		APIKey:       options.APIKey,
-		AllowedHosts: options.AllowedHosts,
+		APIURL:         options.APIURL,
+		APIKey:         options.APIKey,
+		AllowedHosts:   options.AllowedHosts,
+		HTTPClient:     test.httpClient,
+		RequestTimeout: test.timeout,
 	})
 	runtime := NewRuntime(adapter, Config{})
+	runtime.results = newResultCache(adapter, interval, limits, options.OnFailedCall)
 	if err := runtime.Initialize(context.Background()); err != nil {
 		return nil, err
 	}
