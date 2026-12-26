@@ -405,21 +405,6 @@ func readStep(client *Client, targets map[string]*TargetControlPoints, step cach
 // (contracts/cache/README.md "Shape").
 var cacheCasesNotInGo = map[string]bool{"options-limits/no-entries": true, "options-limits/no-bytes": true}
 
-// The answer "null" gives ControlPointNotFound in Go, in 3.1.1 too, and as
-// RC-11 says. The fixture has Node's Internal. Remove this when the fixture
-// does not name a kind there: the test then fails.
-const nullBodyCase = "cache-no-result/without-a-last-known-result"
-
-func correctNullBody(t *testing.T, c cacheCase) {
-	for _, step := range c.Steps {
-		if string(step.Expect["errorKind"]) == `"Internal"` {
-			step.Expect["errorKind"] = json.RawMessage(`"ControlPointNotFound"`)
-			return
-		}
-	}
-	t.Errorf("%s is corrected: remove correctNullBody", nullBodyCase)
-}
-
 func TestCacheContracts(t *testing.T) {
 	dir := filepath.Join("..", "..", "..", "contracts", "cache")
 	paths, err := filepath.Glob(filepath.Join(dir, "*.json"))
@@ -463,10 +448,6 @@ func TestCacheContracts(t *testing.T) {
 					continue
 				}
 				t.Run(fx.ID+"/"+c.Name, func(t *testing.T) {
-					if fx.ID+"/"+c.Name == nullBodyCase {
-						correctNullBody(t, c)
-						result.Message = "the read of a null body is compared with ControlPointNotFound, as in 3.1.1"
-					}
 					synctest.Test(t, func(t *testing.T) {
 						if diffs := runCacheCase(c); len(diffs) > 0 {
 							result.Status, result.Message = "fail", strings.Join(diffs, "; ")
