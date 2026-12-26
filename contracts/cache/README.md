@@ -17,8 +17,9 @@ also pass on the code before the cache.
 
 - `profile`: `server` for Node, Python, Go, Java and Rust; `client` for web, Dart and Swift. Dart and
   Swift run the client fixtures with their app profile, and with their server profile and its own default
-  of 30 seconds, except `client-unchanged-3.1`, `client-stream-timer` and `client-interval-and-max-age`
-  (a `Configuration` error there).
+  of 30 seconds, except `client-unchanged-3.1`, `client-stream-timer`, `client-interval-and-max-age`
+  (a `Configuration` error there) and the case `the-first-try-fails` of `client-stream-reopen` (their
+  timer loads during its 3 minutes).
 - `cases[]`: each case runs against a new SDK with its own `options` (canonical names, times in
   milliseconds; the runner uses the names and types of its language).
 - `random`: the number (0 to 1) that every random time of the case uses. The runner replaces the
@@ -29,6 +30,9 @@ also pass on the code before the cache.
 
 Go has plain fields in its cache options, where zero means "not set". So Go does not run the cases
 `no-entries` and `no-bytes` of `options-limits`; a negative value is a `Configuration` error there.
+
+`cache-cancelled-read` is for an SDK whose cancel ends the call: Node. A read of Python, Java and Rust has no
+cancel signal. In Go the call runs on its own (RC-16), so its tests are in `sdks/go/application/resultcache_test.go`.
 
 ## Steps
 

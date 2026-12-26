@@ -19,7 +19,9 @@ categories = ["api-bindings"]
 # std::net loopback HTTP stub (conformance/fake_server.rs), not a
 # third-party test-HTTP crate.
 [dependencies]
-ureq = "3"
+# 3.5: the change stream needs `timeout_per_read` and `Agent::shutdown`. Before,
+# `timeout_recv_body` is a limit for each read (3.4.0) or for the whole body (3.4.2).
+ureq = "3.5"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 

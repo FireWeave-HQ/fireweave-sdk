@@ -6,6 +6,7 @@ pub mod context;
 pub mod decision;
 pub mod errors;
 pub mod mode;
+pub mod result_options;
 pub mod target;
 pub mod types;
 pub mod validation;

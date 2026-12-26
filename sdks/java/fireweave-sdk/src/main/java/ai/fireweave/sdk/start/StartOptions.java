@@ -1,7 +1,9 @@
 package ai.fireweave.sdk.start;
 
+import ai.fireweave.sdk.application.CacheOptions;
 import ai.fireweave.sdk.domain.Mode;
 
+import java.time.Duration;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -31,6 +33,9 @@ public final class StartOptions {
     private final String instanceId;
     private final Function<String, String> env;
     private final Consumer<String> log;
+    private final Duration refreshInterval;
+    private final boolean stream;
+    private final CacheOptions cache;
 
     private StartOptions(Builder b) {
         this.controlPoints = b.controlPoints == null ? LocalControlPoints.none() : b.controlPoints;
@@ -41,6 +46,9 @@ public final class StartOptions {
         this.instanceId = b.instanceId;
         this.env = b.env;
         this.log = b.log;
+        this.refreshInterval = b.refreshInterval;
+        this.stream = b.stream;
+        this.cache = b.cache == null ? CacheOptions.defaults() : b.cache;
     }
 
     /** No options: everything comes from the environment. */
@@ -89,6 +97,21 @@ public final class StartOptions {
         return log;
     }
 
+    /** How long a read uses a result from memory, or null when not set. */
+    public Duration refreshInterval() {
+        return refreshInterval;
+    }
+
+    /** Whether one connection announces each change. */
+    public boolean stream() {
+        return stream;
+    }
+
+    /** The limits of the results in memory. Never null. */
+    public CacheOptions cache() {
+        return cache;
+    }
+
     @Override
     public String toString() {
         return "StartOptions{controlPoints=" + controlPoints.size()
@@ -98,7 +121,10 @@ public final class StartOptions {
                 + ", key=" + (key == null ? "null" : "[REDACTED]")
                 + ", instanceId=" + instanceId
                 + ", env=" + (env == null ? "process" : "custom")
-                + ", log=" + (log == null ? "System.Logger" : "custom") + "}";
+                + ", log=" + (log == null ? "System.Logger" : "custom")
+                + ", refreshInterval=" + refreshInterval
+                + ", stream=" + stream
+                + ", cache=" + cache + "}";
     }
 
     public static final class Builder {
@@ -110,6 +136,9 @@ public final class StartOptions {
         private String instanceId;
         private Function<String, String> env;
         private Consumer<String> log;
+        private Duration refreshInterval;
+        private boolean stream;
+        private CacheOptions cache;
 
         private Builder() {
         }
@@ -191,6 +220,32 @@ public final class StartOptions {
          */
         public Builder log(Consumer<String> log) {
             this.log = log;
+            return this;
+        }
+
+        /**
+         * How long a read uses a result from memory, in remote mode: zero, or 30 seconds to 24
+         * hours. Default zero: one call for each read (30 seconds with {@link #stream}). A change
+         * then arrives at the first read after that time, or sooner with {@link #stream}.
+         */
+        public Builder refreshInterval(Duration refreshInterval) {
+            this.refreshInterval = refreshInterval;
+            return this;
+        }
+
+        /**
+         * Keep one connection to fw-server that announces each change, so a result is asked again
+         * about 1 second after its change. Default false. It also sets {@link #refreshInterval} to
+         * 30 seconds, if you do not. It never keeps the JVM alive.
+         */
+        public Builder stream(boolean stream) {
+            this.stream = stream;
+            return this;
+        }
+
+        /** The limits of the results in memory, which reads use when a call fails. */
+        public Builder cache(CacheOptions cache) {
+            this.cache = cache;
             return this;
         }
 

@@ -27,7 +27,7 @@ from typing import Callable, Dict, List, Mapping, Optional
 
 from ...domain.context import EvaluationContext
 from ...domain.target import TargetKind
-from ...application.ports import FlagResolution, RegisterTargetOptions, RegisterTargetResult
+from ...application.ports import FlagResolution, RegisterTargetOptions, RegisterTargetResult, TargetResults
 
 __all__ = ["FireweaveLocalAdapter", "LocalRegisteredTarget"]
 
@@ -91,6 +91,11 @@ class FireweaveLocalAdapter:
             enabled=True,
             matched=True,
             fireweave_reason="STATIC",
+        )
+
+    def resolve_all(self, context: EvaluationContext) -> TargetResults:
+        return TargetResults(
+            results={key: self.resolve(key, context) for key in self._dev_flags}, miss=FlagResolution(matched=False)
         )
 
     def register_target(

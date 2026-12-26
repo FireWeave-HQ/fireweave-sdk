@@ -11,6 +11,8 @@ import "github.com/FireWeave-HQ/fireweave-sdk/sdks/go/v3/domain"
 // tests) refer to the port unqualified, exactly as if it lived here.
 type (
 	BackendAdapter        = domain.BackendAdapter
+	BulkResolver          = domain.BulkResolver
+	CacheOptions          = domain.CacheOptions
 	ResolveRequest        = domain.ResolveRequest
 	RegisterTargetOptions = domain.RegisterTargetOptions
 	RegisterTargetResult  = domain.RegisterTargetResult

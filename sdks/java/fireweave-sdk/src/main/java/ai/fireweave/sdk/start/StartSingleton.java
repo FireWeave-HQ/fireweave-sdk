@@ -9,11 +9,14 @@ import ai.fireweave.sdk.application.FireweaveRuntime;
 import ai.fireweave.sdk.application.InitOptions;
 import ai.fireweave.sdk.application.RegisterTargetOptions;
 import ai.fireweave.sdk.application.RegisterTargetResult;
+import ai.fireweave.sdk.application.TargetResults;
 import ai.fireweave.sdk.domain.Decision;
 import ai.fireweave.sdk.domain.ErrorKind;
 import ai.fireweave.sdk.domain.EvaluationContext;
 import ai.fireweave.sdk.domain.FireweaveError;
 import ai.fireweave.sdk.domain.FireweaveException;
+import ai.fireweave.sdk.domain.FlagType;
+import ai.fireweave.sdk.domain.JsonValue;
 import ai.fireweave.sdk.domain.Mode;
 import ai.fireweave.sdk.domain.Redaction;
 
@@ -160,7 +163,8 @@ final class StartSingleton {
             return failResolveLocked(StartResolver.configError("StartOptions.env threw "
                     + e.getClass().getName() + " while the start profile read its variables."), isImplicit, lines);
         }
-        String sig = signatureOf(r, opts.instanceId());
+        InitOptions init = initOptions(r, opts, lines);
+        String sig = signatureOf(r, opts.instanceId(), init);
 
         if (state == StartState.READY) {
             List<String> diff = differs(signature, sig);
@@ -191,7 +195,7 @@ final class StartSingleton {
 
         FireweaveClient client;
         try {
-            client = Fireweave.init(initOptions(r));
+            client = Fireweave.init(init);
         } catch (FireweaveException e) {
             state = StartState.FAILED;
             error = e;
@@ -257,14 +261,24 @@ final class StartSingleton {
         // a failed or shut-down start stays the same after it.
     }
 
-    private static InitOptions initOptions(StartResolver.Resolved r) {
+    private static InitOptions initOptions(StartResolver.Resolved r, StartOptions opts, List<Line> lines) {
         if (r.mode == Mode.LOCAL) {
             return InitOptions.builder(Mode.LOCAL)
                     .controlPoints(r.controlPoints.localValues())
                     .log(StartSingleton::info)
+                    .refreshInterval(opts.refreshInterval()).stream(opts.stream()).cache(opts.cache())
                     .build();
         }
-        InitOptions.Builder b = InitOptions.builder(Mode.REMOTE).apiKey(r.key).apiUrl(r.url);
+        InitOptions.Builder b = InitOptions.builder(Mode.REMOTE).apiKey(r.key).apiUrl(r.url)
+                .refreshInterval(opts.refreshInterval()).stream(opts.stream()).cache(opts.cache())
+                .onCallFailure(StartSingleton::observeRemote)
+                .log(line -> {
+                    if (Thread.holdsLock(LOCK)) {
+                        warnOnce(lines, line); // start logs it after the lock is released
+                    } else {
+                        warn(line);
+                    }
+                });
         if (r.allowedHosts != null) {
             b.allowedHosts(new java.util.LinkedHashSet<>(r.allowedHosts));
         }
@@ -276,8 +290,10 @@ final class StartSingleton {
     /**
      * What makes two starts "the same". Local control points count in local mode only: remote ignores them, so
      * an implicit env-only start followed by Fw.start(controlPoints) under a key is not a conflict.
+     * The options of the results count in remote mode only, with the values that apply: a default
+     * written out is no difference.
      */
-    static String signatureOf(StartResolver.Resolved r, String instanceId) {
+    static String signatureOf(StartResolver.Resolved r, String instanceId, InitOptions init) {
         List<String> parts = new ArrayList<>();
         parts.add(String.valueOf(r.mode));
         parts.add(Objects.toString(r.url, ""));
@@ -285,6 +301,10 @@ final class StartSingleton {
         parts.add(r.allowedHosts == null ? "" : String.join(",", r.allowedHosts));
         parts.add(StartEnv.trim(instanceId));
         parts.add(r.mode == Mode.LOCAL ? r.controlPoints.signature() : "");
+        boolean remote = r.mode == Mode.REMOTE;
+        parts.add(remote ? init.refreshInterval().toString() : "");
+        parts.add(remote ? String.valueOf(init.stream()) : "");
+        parts.add(remote ? init.cache().toString() : "");
         StringBuilder sb = new StringBuilder();
         for (String p : parts) {
             sb.append(p.length()).append(':').append(p).append('|');
@@ -292,7 +312,8 @@ final class StartSingleton {
         return sb.toString();
     }
 
-    private static final String[] SIGNATURE_FIELDS = {"mode", "url", "key", "allowed hosts", "instance id", "controlPoints"};
+    private static final String[] SIGNATURE_FIELDS = {"mode", "url", "key", "allowed hosts", "instance id", "controlPoints",
+            "refreshInterval", "stream", "cache"};
 
     /** Names the fields that differ, never their values. */
     private static List<String> differs(String a, String b) {
@@ -418,10 +439,25 @@ final class StartSingleton {
             }
             // The context is already merged and validated by the permanent runtime; the real
             // runtime validates it again (idempotent) and applies its own lifecycle gate.
-            Decision d = a.client.runtime().evaluate(request.controlPointKey(), request.type(), request.defaultValue(),
+            // A failed call reports itself (observeRemote): the decision can be the last known one.
+            return a.client.runtime().evaluate(request.controlPointKey(), request.type(), request.defaultValue(),
                     EvaluationContext.empty(), request.context(), request.options());
-            observeRemote(d.error());
-            return d;
+        }
+
+        @Override
+        public TargetResults evaluateAll(EvaluationRequest request) {
+            Acquired a = acquire(null);
+            if (a.error != null) {
+                throw a.error;
+            }
+            TargetResults results = a.client.runtime().evaluateAll(EvaluationContext.empty(), request.context());
+            if (a.mode != Mode.LOCAL) {
+                return results;
+            }
+            return read -> {
+                acquire(read.controlPointKey()); // notes a key that is not in the control points
+                return results.evaluate(read);
+            };
         }
 
         @Override
@@ -449,7 +485,7 @@ final class StartSingleton {
      * Notes a failure the started client got back from fw-server (SP-27): a refused key, rate
      * limiting or an unreachable endpoint is logged once per kind for the life of the process
      * and becomes {@link StartStatus#lastErrorKind()}, so a revoked key does not look like a
-     * rollout at 0%. Observes only: the read has already resolved to its default.
+     * rollout at 0%. Observes only: it changes no read.
      */
     private static void observeRemote(FireweaveError err) {
         if (err == null || !REMOTE_FAILURES.contains(err.kind())) {
@@ -466,6 +502,8 @@ final class StartSingleton {
         emit(lines);
     }
 
+    private static final String LAST_KNOWN = "reads serve the last known results, or their defaults where there is none,";
+
     /** The one line for a remote failure kind: names the key's source or the host, never the key. */
     static String remoteLine(ErrorKind kind, StartResolver.Resolved r) {
         String source = r == null || r.keySource == null || "none".equals(r.keySource) ? Names.ENV_KEY : r.keySource;
@@ -479,13 +517,13 @@ final class StartSingleton {
                         + "(project-api-key_\u2026) and that it has not been revoked.";
             case Authorization:
                 return "[fireweave] " + server + " refused the key from " + source + " (403, Authorization), "
-                        + "so every read serves its default. Check that the key belongs to this project.";
+                        + "so " + LAST_KNOWN + " until it is accepted. Check that the key belongs to this project.";
             case RateLimited:
                 return "[fireweave] " + server + " is rate-limiting the key from " + source + " (429, RateLimited); "
-                        + "reads serve their defaults until it recovers.";
+                        + LAST_KNOWN + " until it recovers.";
             default:
-                return "[fireweave] Could not reach " + server + " (" + kind.name() + "); reads serve their "
-                        + "defaults until it is reachable. The endpoint comes from " + endpoint + ".";
+                return "[fireweave] Could not reach " + server + " (" + kind.name() + "); "
+                        + LAST_KNOWN + " until it is reachable. The endpoint comes from " + endpoint + ".";
         }
     }
 
@@ -514,14 +552,18 @@ final class StartSingleton {
                 return VerifyResult.failure(ErrorKind.Configuration, "FireWeave is in local mode, so there is no "
                         + "key to verify and nothing is sent to fw-server. Set " + Names.ENV_KEY + " to verify a key.");
             }
-            Decision d = PERMANENT.controlPoints().getBooleanDetails(VERIFY_KEY, false,
-                    EvaluationContext.builder().targetingKey(VERIFY_KEY).build());
-            FireweaveError e = d.error();
-            if (e == null || e.kind() == ErrorKind.ControlPointNotFound) {
-                // fw-server accepted the key; the probe key simply is not a control point.
-                return VerifyResult.success();
+            try {
+                // Never from memory: only a call proves the key.
+                a.client.runtime().ask(new EvaluationRequest(VERIFY_KEY, FlagType.BOOLEAN, JsonValue.of(false),
+                        EvaluationContext.builder().targetingKey(VERIFY_KEY).build(), null));
+            } catch (FireweaveException e) {
+                // "Not found" is good: fw-server accepted the key; the probe simply is not a control point.
+                if (e.kind() != ErrorKind.ControlPointNotFound) {
+                    observeRemote(FireweaveError.from(e));
+                    return VerifyResult.failure(e.kind(), e.getMessage());
+                }
             }
-            return VerifyResult.failure(e.kind(), e.message());
+            return VerifyResult.success();
         } catch (RuntimeException e) {
             return VerifyResult.failure(ErrorKind.Internal, ErrorKind.Internal.defaultMessage());
         }
@@ -593,6 +635,13 @@ final class StartSingleton {
     /** Routes the core local adapter's {@code [fireweave:local]} trace through the current sink. */
     private static void info(String line) {
         emit(Collections.singletonList(new Line(System.Logger.Level.INFO, line)));
+    }
+
+    /** A warning of the core client, for example about the change stream; once for the life of the process. */
+    private static void warn(String line) {
+        List<Line> lines = new ArrayList<>(1);
+        warnOnce(lines, line);
+        emit(lines);
     }
 
     private static void emit(List<Line> lines) {

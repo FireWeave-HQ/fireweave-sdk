@@ -15,7 +15,7 @@
 
 use std::sync::{Mutex, RwLock};
 
-use crate::application::ports::{BackendAdapter, FlagResolution};
+use crate::application::ports::{BackendAdapter, FlagResolution, TargetResults};
 use crate::domain::context::EvaluationContext;
 use crate::domain::errors::{ErrorKind, FireweaveError};
 use crate::domain::types::JsonValue;
@@ -250,6 +250,21 @@ impl BackendAdapter for InMemoryAdapter {
             from_cache: definition.from_cache,
             extra_metadata: Default::default(),
         })
+    }
+
+    fn resolve_all(&self, context: &EvaluationContext) -> Result<TargetResults, FireweaveError> {
+        if let Some(fault) = self.fault.lock().expect("fault lock poisoned").clone() {
+            return Err(FireweaveError::new(fault.kind));
+        }
+        let definitions = self.definitions.read().expect("definitions lock poisoned");
+        let keys: Vec<String> = definitions.keys().cloned().collect();
+        drop(definitions);
+        let results = keys
+            .into_iter()
+            .map(|key| (key.clone(), self.resolve(&key, context)))
+            .collect();
+        let miss = Err(FireweaveError::new(ErrorKind::ControlPointNotFound));
+        Ok(TargetResults::new(results, miss))
     }
 
     fn shutdown(&self, _timeout_ms: u64) {

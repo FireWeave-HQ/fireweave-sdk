@@ -81,6 +81,11 @@ func (a *Adapter) Resolve(ctx context.Context, req domain.ResolveRequest) domain
 	return domain.Decision{ControlPointKey: req.ControlPointKey, Value: override, Variant: variant, Reason: domain.ReasonStatic}
 }
 
+// ResolveAll implements domain.BulkResolver: the local values never change.
+func (a *Adapter) ResolveAll(ctx context.Context, _ domain.EvaluationContext) func(domain.ResolveRequest) domain.Decision {
+	return func(req domain.ResolveRequest) domain.Decision { return a.Resolve(ctx, req) }
+}
+
 // RegisterTarget implements domain.TargetRegistrar.
 //
 // Records the target in-process and traces it, rather than reporting
@@ -136,5 +141,6 @@ func (a *Adapter) Close(ctx context.Context) error { return nil }
 
 var (
 	_ domain.BackendAdapter  = (*Adapter)(nil)
+	_ domain.BulkResolver    = (*Adapter)(nil)
 	_ domain.TargetRegistrar = (*Adapter)(nil)
 )

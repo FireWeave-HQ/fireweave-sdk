@@ -3,6 +3,7 @@
 // vendor-neutral Fireweave remote protocol to fw-server:
 //
 //	POST /v1/control-points/evaluate
+//	POST /v1/control-points/stream
 //	POST /v1/targets/register
 //
 // Auth: Authorization: Bearer <apiKey> (project-api-key_…). Which backend
@@ -15,11 +16,8 @@
 package remote
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
-	"io"
-	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -27,12 +25,11 @@ import (
 	"time"
 
 	"github.com/FireWeave-HQ/fireweave-sdk/sdks/go/v3/domain"
+	"github.com/FireWeave-HQ/fireweave-sdk/sdks/go/v3/internal/answers"
+	"github.com/FireWeave-HQ/fireweave-sdk/sdks/go/v3/internal/fwserver"
 )
 
-const (
-	evaluatePath       = "/v1/control-points/evaluate"
-	registerTargetPath = "/v1/targets/register"
-)
+const registerTargetPath = "/v1/targets/register"
 
 // DefaultAllowedHosts is the SSRF egress allowlist used when Config.AllowedHosts
 // is not set: the canonical Fireweave production/staging hosts plus loopback
@@ -76,14 +73,12 @@ type Config struct {
 //
 // Close may run while Resolve and RegisterTarget are in flight (the runtime
 // checks its own state, then calls the adapter outside its lock), so every
-// read and write of closed and ready holds mu. client, baseURL and apiKey are
-// written once by Initialize under mu and only read after a reader has seen
-// ready under mu, which orders those reads after the writes.
+// read and write of closed and ready holds mu. server is written once by
+// Initialize under mu and only read after a reader has seen ready under mu,
+// which orders those reads after the write.
 type Adapter struct {
-	cfg     Config
-	client  *http.Client
-	baseURL string
-	apiKey  string
+	cfg    Config
+	server *fwserver.Client
 
 	// transport is the adapter's own connection pool, nil when the caller
 	// supplied Config.HTTPClient. Close releases its idle connections.
@@ -92,37 +87,6 @@ type Adapter struct {
 	mu     sync.Mutex
 	closed bool
 	ready  bool
-}
-
-type evaluateRequest struct {
-	TargetingKey     string            `json:"targetingKey"`
-	Attributes       map[string]any    `json:"attributes,omitempty"`
-	Groups           map[string]string `json:"groups,omitempty"`
-	GroupProperties  map[string]any    `json:"groupProperties,omitempty"`
-	ControlPointKeys []string          `json:"controlPointKeys,omitempty"`
-}
-
-type decisionItem struct {
-	ControlPointKey      string         `json:"controlPointKey"`
-	Value                any            `json:"value"`
-	Variant              *string        `json:"variant"`
-	Reason               string         `json:"reason"`
-	Found                bool           `json:"found"`
-	Enabled              *bool          `json:"enabled"`
-	ControlPointMetadata map[string]any `json:"controlPointMetadata"`
-	// Payload mirrors python's/node's remote adapter (both already read an
-	// item-level "payload" field): task-10b item 5 parity. Attached as
-	// fireweave.payload metadata only when the caller's EvaluateOptions sets
-	// IncludePayload — the wire value is read unconditionally (like
-	// python's FlagResolution.payload) and gated locally, matching node's
-	// resolution.payload / options.includePayload split.
-	Payload any `json:"payload,omitempty"`
-}
-
-type evaluateResponse struct {
-	Decisions    []decisionItem `json:"decisions"`
-	RequestID    string         `json:"requestId"`
-	QuotaLimited bool           `json:"quotaLimited"`
 }
 
 type registerTargetRequest struct {
@@ -170,43 +134,24 @@ func (a *Adapter) Initialize(ctx context.Context) error {
 		// rather than sharing http.DefaultTransport's pool with the rest
 		// of the process, so Close can release its connections.
 		//
-		// No client-level Timeout here: postJSON derives its own
+		// No client-level Timeout here: fwserver derives its own
 		// per-request context.WithTimeout from cfg.RequestTimeout (task-10b
 		// item 3) and that is the sole, authoritative deadline. A
 		// second, independent http.Client.Timeout racing the same duration
 		// against a context deadline it cannot see would make timeout
-		// classification (ctx.Err() in postJSON) nondeterministic depending
+		// classification (ctx.Err() in Client.Post) nondeterministic depending
 		// on which fires first.
 		if a.transport == nil {
-			a.transport = newTransport()
+			a.transport = fwserver.NewTransport()
 		}
 		client = &http.Client{Transport: a.transport}
 	}
-	a.client = client
-	a.baseURL = apiURL
-	a.apiKey = apiKey
+	a.server = &fwserver.Client{
+		HTTP: client, OwnHTTP: a.cfg.HTTPClient == nil, BaseURL: apiURL, APIKey: apiKey,
+		Timeout: a.cfg.RequestTimeout, Usable: a.status,
+	}
 	a.ready = true
 	return nil
-}
-
-// newTransport clones the standard library's default transport settings
-// (proxy, dial and TLS timeouts, keep-alive limits) into a pool of the
-// adapter's own.
-func newTransport() *http.Transport {
-	if t, ok := http.DefaultTransport.(*http.Transport); ok {
-		return t.Clone()
-	}
-	// http.DefaultTransport was replaced with a different RoundTripper:
-	// build the same defaults directly.
-	return &http.Transport{
-		Proxy:                 http.ProxyFromEnvironment,
-		DialContext:           (&net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
-		ForceAttemptHTTP2:     true,
-		MaxIdleConns:          100,
-		IdleConnTimeout:       90 * time.Second,
-		TLSHandshakeTimeout:   10 * time.Second,
-		ExpectContinueTimeout: 1 * time.Second,
-	}
 }
 
 // status reads closed and ready together, under mu.
@@ -222,136 +167,36 @@ func (a *Adapter) status() *domain.Error {
 	return nil
 }
 
+func init() {
+	fwserver.Of = func(adapter domain.BackendAdapter) *fwserver.Client {
+		if a, ok := adapter.(*Adapter); ok && a.status() == nil {
+			return a.server
+		}
+		return nil
+	}
+}
+
 // Resolve implements domain.BackendAdapter.
 func (a *Adapter) Resolve(ctx context.Context, req domain.ResolveRequest) domain.Decision {
-	if err := a.status(); err != nil {
-		return domain.ErrorDecision(req.ControlPointKey, req.DefaultValue, err, nil)
-	}
-	targeting := req.Context.TargetingKey
-	if targeting == "" {
-		err := domain.NewError(domain.KindInvalidContext, "targeting key missing", nil)
-		err.TargetingKeyMissing = true
-		return domain.ErrorDecision(req.ControlPointKey, req.DefaultValue, err, nil)
-	}
-
-	attrs := map[string]any{}
-	for k, v := range req.Context.Attributes {
-		if k == "groups" || k == "groupProperties" || k == domain.AttrGroups || k == domain.AttrGroupProperties ||
-			strings.HasPrefix(k, "$") || strings.HasPrefix(k, "fireweave.") {
-			continue
-		}
-		attrs[k] = v
-	}
-	body := evaluateRequest{
-		TargetingKey:     targeting,
-		ControlPointKeys: []string{req.ControlPointKey},
-	}
-	if len(attrs) > 0 {
-		body.Attributes = attrs
-	}
-	if g := req.Context.Groups(); len(g) > 0 {
-		groups := map[string]string{}
-		for k, v := range g {
-			if s, ok := v.(string); ok {
-				groups[k] = s
-			}
-		}
-		if len(groups) > 0 {
-			body.Groups = groups
-		}
-	}
-
-	var resp evaluateResponse
-	if err := a.postJSON(ctx, evaluatePath, body, &resp); err != nil {
-		return domain.ErrorDecision(req.ControlPointKey, req.DefaultValue, err, nil)
-	}
-	var item *decisionItem
-	for i := range resp.Decisions {
-		if resp.Decisions[i].ControlPointKey == req.ControlPointKey {
-			item = &resp.Decisions[i]
-			break
-		}
-	}
-	if item == nil || !item.Found {
-		extra := map[string]any{}
-		if resp.QuotaLimited {
-			extra[domain.MetaQuotaLimited] = true
-		}
-		return domain.ErrorDecision(req.ControlPointKey, req.DefaultValue, domain.NewError(domain.KindControlPointNotFound, "", nil), extra)
-	}
-	meta := map[string]any{}
-	for k, v := range item.ControlPointMetadata {
-		meta[k] = v
-	}
-	if resp.QuotaLimited {
-		meta[domain.MetaQuotaLimited] = true
-	}
-	if req.IncludePayload && item.Payload != nil {
-		if s, ok := payloadString(item.Payload); ok {
-			meta[domain.MetaPayload] = s
-		}
-	}
-	reason := domain.Reason(item.Reason)
-	if reason == "" {
-		reason = domain.ReasonTargetingMatch
-	}
-	variant := ""
-	if item.Variant != nil {
-		variant = *item.Variant
-	}
-	value := item.Value
-	if req.Type == domain.FlagTypeNumber {
-		value = numberValue(value)
-	}
-	return domain.Decision{
-		ControlPointKey: req.ControlPointKey,
-		Value:           value,
-		Variant:         variant,
-		Reason:          reason,
-		Metadata:        meta,
-	}
-}
-
-// numberValue preserves integral wire values EXACTLY for NUMBER-typed
-// flags (contracts/evaluation/eval-int-beyond-safe-integer.json), mirroring
-// infrastructure/adapters/inmemory's convertValue fix and rationale: since
-// postJSON now decodes with json.Decoder.UseNumber (below), a NUMBER-typed
-// item.Value arrives as json.Number rather than a lossy float64 — this
-// converts it to int64 when it fits exactly, falling back to float64 only
-// for genuinely fractional wire values.
-func numberValue(v any) any {
-	n, ok := v.(json.Number)
-	if !ok {
-		return v
-	}
-	if i, err := n.Int64(); err == nil {
-		return i
-	}
-	if f, err := n.Float64(); err == nil {
-		return f
-	}
-	return v
-}
-
-// payloadString renders a wire payload as the fireweave.payload metadata
-// string. A payload that arrives as a raw JSON string (spec/remote-evaluate.
-// schema.json's payload field is unconstrained jsonValue; node's ports.ts
-// documents it explicitly: "object or pre-serialized JSON string" — and
-// json.Decoder.UseNumber above only affects numbers, so a string wire value
-// decodes to a plain Go string here) is passed through VERBATIM, mirroring
-// node (runtime.ts) and python (runtime.py)'s identical ternary — re-
-// serializing it would double-encode ("\"{...}\"" instead of "{...}").
-// Every other JSON shape is serialized via encoding/json.Marshal, matching
-// infrastructure/adapters/inmemory's payloadString.
-func payloadString(payload any) (string, bool) {
-	if s, ok := payload.(string); ok {
-		return s, true
-	}
-	b, err := json.Marshal(payload)
+	answer, err := a.resolve(ctx, req)
 	if err != nil {
-		return "", false
+		return domain.ErrorDecision(req.ControlPointKey, req.DefaultValue, err, nil)
 	}
-	return string(b), true
+	return answer.Decision(req)
+}
+
+func (a *Adapter) resolve(ctx context.Context, req domain.ResolveRequest) (answers.Answer, *domain.Error) {
+	if err := a.status(); err != nil {
+		return answers.Answer{}, err
+	}
+	target, err := answers.TargetOf(req.Context)
+	if err != nil {
+		return answers.Answer{}, err
+	}
+	said, quotaLimited, err := a.server.Ask(ctx, target, req.ControlPointKey)
+	answer := said[req.ControlPointKey]
+	answer.QuotaLimited = quotaLimited
+	return answer, err
 }
 
 // RegisterTarget implements domain.TargetRegistrar: POST
@@ -378,9 +223,14 @@ func (a *Adapter) RegisterTarget(ctx context.Context, targetingKey string, opts 
 		body.Properties = opts.Properties
 	}
 
+	raw, err := json.Marshal(body)
+	if err != nil {
+		return domain.RegisterTargetResult{Error: domain.NewError(domain.KindInternal, "", err)}
+	}
+
 	var lastErr *domain.Error
 	for attempt := 0; attempt < 2; attempt++ {
-		if err := a.postJSON(ctx, registerTargetPath, body, nil); err != nil {
+		if _, err := a.server.Post(ctx, registerTargetPath, raw, nil); err != nil {
 			lastErr = err
 			if !domain.Retryable(err.Kind) {
 				break
@@ -409,73 +259,6 @@ func (a *Adapter) Close(ctx context.Context) error {
 	a.mu.Unlock()
 	if transport != nil {
 		transport.CloseIdleConnections()
-	}
-	return nil
-}
-
-func (a *Adapter) postJSON(ctx context.Context, path string, body any, out any) *domain.Error {
-	raw, err := json.Marshal(body)
-	if err != nil {
-		return domain.NewError(domain.KindInternal, "", err)
-	}
-
-	// Derive a per-request deadline from the configured RequestTimeout
-	// INSIDE the adapter (task-10b item 3: ControlPoints.Evaluate hardcodes
-	// context.Background() with no public-API ctx to carry a deadline — the
-	// no-public-ctx ruling from Task 9 stands, so classification cannot
-	// depend on the caller supplying one). Relying on http.Client.Timeout
-	// alone does not work here: that mechanism cancels the request via its
-	// OWN internally-derived context, invisible to the ctx handle this
-	// function holds, so checking ctx.Err() after client.Do always saw a
-	// live (non-Background-derived) context and misclassified every
-	// timeout as Network. Holding our own cancel func means ctx.Err() is
-	// authoritative for classification below regardless of what client.Do
-	// does internally.
-	timeout := a.cfg.RequestTimeout
-	if timeout <= 0 {
-		timeout = 3 * time.Second
-	}
-	reqCtx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-
-	req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, a.baseURL+path, bytes.NewReader(raw))
-	if err != nil {
-		return domain.NewError(domain.KindNetwork, "", err)
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", "Bearer "+a.apiKey)
-	resp, err := a.client.Do(req)
-	if err != nil {
-		if reqCtx.Err() != nil {
-			return domain.NewError(domain.KindTimeout, "", err)
-		}
-		return domain.NewError(domain.KindNetwork, "", err)
-	}
-	defer resp.Body.Close()
-	data, _ := io.ReadAll(resp.Body)
-	switch {
-	case resp.StatusCode == 401:
-		return domain.NewError(domain.KindAuthentication, "", nil)
-	case resp.StatusCode == 403:
-		return domain.NewError(domain.KindAuthorization, "", nil)
-	case resp.StatusCode == 429:
-		return domain.NewError(domain.KindRateLimited, "", nil)
-	case resp.StatusCode >= 500:
-		return domain.NewError(domain.KindBackendUnavailable, "", nil)
-	case resp.StatusCode >= 400:
-		return domain.NewError(domain.KindBackendUnavailable, "", nil)
-	}
-	if out != nil {
-		// UseNumber preserves integral wire values exactly (task-10b item
-		// 2's remote-adapter parity check — see numberValue above): the
-		// default json.Unmarshal decodes every JSON number into float64,
-		// which would silently round a NUMBER-typed value beyond 2^53-1
-		// the same way inmemory's convertValue used to.
-		dec := json.NewDecoder(bytes.NewReader(data))
-		dec.UseNumber()
-		if err := dec.Decode(out); err != nil {
-			return domain.NewError(domain.KindMalformedResponse, "", err)
-		}
 	}
 	return nil
 }
