@@ -37,7 +37,7 @@
  * four rows.
  */
 import { FireweaveWebClient } from './client.js';
-import { FireweaveWebRuntime } from './runtime.js';
+import { FireweaveWebRuntime, type ResultsConfig } from './runtime.js';
 import { FireweaveLocalWebAdapter } from '../infrastructure/adapters/local.js';
 import { FireweaveRemoteWebAdapter } from '../infrastructure/adapters/remote.js';
 import type { FireweaveFetchLike } from '../infrastructure/adapters/remote.js';
@@ -63,6 +63,8 @@ export interface InitFireweaveRemoteOptions {
   readonly fetch?: FireweaveFetchLike;
   /** Initial evaluation context (e.g. an anonymous targetingKey) to prefetch under. */
   readonly context?: ContextInput;
+  /** How long last known results are used after a failed load, and where they are stored. start() sets it from its `cache` option. */
+  readonly results?: ResultsConfig;
 }
 
 export interface InitFireweaveLocalOptions {
@@ -101,7 +103,7 @@ async function initLocal(options: InitFireweaveLocalOptions): Promise<FireweaveW
 }
 
 async function initRemote(options: InitFireweaveRemoteOptions): Promise<FireweaveWebClient> {
-  const { apiKey, apiUrl, allowedHosts, fetch } = options;
+  const { apiKey, apiUrl, allowedHosts, fetch, results } = options;
   // `validateInitOptions` (called by `initFireweave`, below) has already
   // ruled out blank apiKey/apiUrl by the time this runs — only the host
   // allowlist row remains to check here. See the module doc comment: this
@@ -115,7 +117,7 @@ async function initRemote(options: InitFireweaveRemoteOptions): Promise<Fireweav
     ...(allowedHosts !== undefined ? { allowedHosts } : {}),
     ...(fetch !== undefined ? { fetch } : {}),
   });
-  const runtime = new FireweaveWebRuntime(adapter);
+  const runtime = new FireweaveWebRuntime(adapter, results !== undefined ? { results } : {});
   const client = new FireweaveWebClient(runtime);
   await client.initialize(options.context);
   return client;

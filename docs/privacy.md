@@ -6,7 +6,7 @@ The Fireweave SDK talks only to the endpoint you configure (host-allowlist enfor
 
 ### 1.1 Control-point evaluation requests
 
-Sent in remote mode — on each evaluation, or per context in the SDKs that prefetch (web, Swift); not sent in local mode (or with `InMemoryAdapter`).
+Sent in remote mode — on each evaluation, or per context in the SDKs that prefetch (web, Dart, Swift), and there again at each `refreshInterval` if you set one; not sent in local mode (or with `InMemoryAdapter`).
 
 **Node:** requests go to fw-server at `POST /v1/control-points/evaluate`. No vendor endpoint is contacted from the application process at all. Contains:
 
@@ -16,9 +16,26 @@ Sent in remote mode — on each evaluation, or per context in the SDKs that pref
 
 **The SDK never invents attributes.** If you put PII (email, phone) into the context, it is forwarded and becomes targetable. That is the targeting feature working as designed. The canonical spec marks this explicitly (`spec/evaluation-context.schema.json` → `piiAndRedaction.contextMayContainPii: true`). If you must target on sensitive fields, prefer derived attributes (e.g. `email_domain` as used in `contracts/context/ctx-person-and-groups.json`) over raw values.
 
+With `stream: true` the SDK also keeps one connection to `POST /v1/control-points/stream`. Its request contains the FireWeave key and nothing about the target; its messages contain names of control points only.
+
 ### 1.2 Exposure events
 
 None. A read sends only the evaluate request. `sendExposure` is deprecated and does nothing.
+
+### 1.3 What the web start profile stores in the browser
+
+`start()` of `@fireweaveai/web-sdk` writes to `localStorage` only in remote mode and only with `persistence: 'localStorage'`, which is the default. With `persistence: 'memory'` it writes nothing.
+
+| Key | Content |
+| --- | --- |
+| `fireweave.device-id` | the anonymous device id that the SDK made; not an id that you supply |
+| `fireweave.identity` | the `targetingKey` of the last `fw.identify()` |
+| `fireweave.device-registered` | the device id that is registered with fw-server, as it is. This can be an id that you supply with `start({ deviceId })`, so do not use an email address there |
+| `fireweave.results` | the last results of this browser. For each control point: its key; the answer of fw-server (found, enabled, value, variant, reason, reason code, version, payload, quota limit); the time of the answer; the number of the load; and if the last answer left it out. For the whole record: a hash of the FireWeave key, the endpoint and the environment, and a hash of the `targetingKey` |
+
+- `fireweave.results` is there so that a page that starts without a network gives the last known results, for at most `cache.maxAgeMs` (24 hours by default). It is new after 3.1 and needs no option. It does not contain the FireWeave key, the `targetingKey` or an attribute as text. The hashes are short (32 bit) and only tell records apart: a person who has the record and a list of ids can test which id fits. An older record is not used, but it stays in the browser until the next visit replaces or deletes it.
+- Each load that succeeds replaces the record. `fw.reset()` of a signed-in user, `fw.identify()` of another user, `fw.forget()`, `fw.setPersistence('memory')` and `start({ persistence: 'memory' })` delete it. After a sign-out in one tab, another tab that is still open does not write the record again. It keeps its own results in memory until it closes. A record larger than `cache.maxBytes` (1 MB by default) is not stored.
+- Any script of the same origin can read `localStorage`. Do not put a secret into the value of a control point.
 
 ## 2. PII policy
 
@@ -63,4 +80,4 @@ caller context ──▶ merge (global→client→invocation) ──▶ bounds+r
 - `https` is required for anything leaving the machine; plain `http` is permitted on loopback only (the local test stub).
 - TLS verification is ecosystem-default (never disabled anywhere in the repo); proxies follow ecosystem conventions (`HTTPS_PROXY` etc.).
 - **On Node, the application never holds a vendor credential or contacts a vendor host.** Whatever fw-server forwards onward is governed by your Fireweave project configuration and DPA.
-- Retention, deletion, and DSAR handling for data that leaves the SDK are governed by your project settings and DPA — the SDK keeps no copy (nothing on disk, queues drain on flush/shutdown).
+- Retention, deletion, and DSAR handling for data that leaves the SDK are governed by your project settings and DPA — the SDK writes nothing to disk, except what §1.3 lists for the browser.

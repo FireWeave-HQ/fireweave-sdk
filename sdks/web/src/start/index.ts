@@ -26,9 +26,10 @@
 export { start, resetForTests } from './state.js';
 export type { StartOptions, StartState, StartProblem, FireweaveWebStatus } from './state.js';
 export { fw } from './fw.js';
-export type { FireweaveWebStart, ControlPoints, IdentifyOptions } from './fw.js';
+export type { FireweaveBrowserStart, FireweaveWebStart, ControlPoints, IdentifyOptions } from './fw.js';
 export { defineControlPoints } from './control-points.js';
 export type { ControlPointDefinition, ControlPointMap } from './control-points.js';
 export type { Persistence } from './identity.js';
+export type { ResultCacheOptions, ResultOptions } from './refresh.js';
 export type { StartMode, SdkChannel } from './policy.js';
 export { SDK_VERSION, SDK_CHANNEL } from './build-info.js';

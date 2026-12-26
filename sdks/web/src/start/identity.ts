@@ -89,4 +89,5 @@ export function clearStoredIdentity(): void {
   removeItem(STORAGE_KEYS.deviceId);
   removeItem(STORAGE_KEYS.identity);
   removeItem(STORAGE_KEYS.deviceRegistered);
+  removeItem(STORAGE_KEYS.results);
 }
