@@ -157,8 +157,13 @@ class FireweaveRuntime:
         self._global_context = global_context
         self._client_context: Optional[EvaluationContext] = None
         self._state = LifecycleState.UNINITIALIZED
-        self._lock = threading.RLock()
+        self._new_lock()
+        if results is not None:
+            results.on_fork = self._new_lock
         self._init_error: Optional[FireweaveError] = None
+
+    def _new_lock(self) -> None:
+        self._lock = threading.RLock()
 
     # -- lifecycle -----------------------------------------------------------
 

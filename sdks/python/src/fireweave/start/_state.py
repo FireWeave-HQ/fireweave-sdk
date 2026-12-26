@@ -214,12 +214,23 @@ def _failed_client(error: FireweaveError) -> FireweaveClient:
     return FireweaveClient(runtime)
 
 
-def _build_client(r: ResolvedStart, transport: Any, results: ResultOptions) -> FireweaveClient:
+def _build_client(
+    r: ResolvedStart, transport: Any, results: ResultOptions, messages: List[_Message]
+) -> FireweaveClient:
+    """Under the lock. A line that this logs goes to ``messages``, for the caller to log once the lock is released."""
     if r.mode == "local":
         return init_fireweave(
             mode="local",
             local={"control_points": to_local_control_points(r.control_points), "log": _local_trace},
         )
+    builder = [threading.get_ident()]
+
+    def log(line: str) -> None:
+        if threading.get_ident() in builder:
+            messages.append((logging.WARNING, line))
+        else:
+            warn_once(line)
+
     options: Dict[str, Any] = {
         "mode": "remote",
         "api_key": r.key,
@@ -227,14 +238,17 @@ def _build_client(r: ResolvedStart, transport: Any, results: ResultOptions) -> F
         "refresh_interval": results.refresh_interval,
         "stream": results.stream,
         "cache": results.cache,
-        "log": warn_once,
+        "log": log,
         "_on_failed_call": observe_error,
     }
     if r.allowed_hosts is not None:
         options["allowed_hosts"] = r.allowed_hosts
     if transport is not None:
         options["transport"] = transport
-    return init_fireweave(**options)
+    try:
+        return init_fireweave(**options)
+    finally:
+        builder.clear()
 
 
 def _signature(r: ResolvedStart, instance_id: Optional[str], results: ResultOptions) -> Tuple[Any, ...]:
@@ -384,15 +398,15 @@ def start(
         # The implicit client this start() swaps out (a provisional or a
         # failed one). Shut down only once the new one is in the slot.
         replaced: Optional[FireweaveClient] = None
+        messages: List[_Message] = []
         if replacing and signature == s.signature:
             # The implicit start already did exactly this: adopt it.
             s.implicit = False
-            messages: List[_Message] = []
         else:
-            client = _build_client(resolved, transport, results)  # raises before any state changes
+            client = _build_client(resolved, transport, results, messages)  # raises before any state changes
             if s.state in ("ready", "failed") and s.client is not None:
                 replaced = s.client
-            messages = _install(
+            messages += _install(
                 resolved,
                 signature,
                 client,
@@ -445,7 +459,7 @@ def _implicit_start() -> FireweaveClient:
         read = process_env()
         try:
             resolved = resolve_start(read=read, sdk_version=SDK_VERSION, channel=SDK_CHANNEL)
-            client = _build_client(resolved, None, ResultOptions())
+            client = _build_client(resolved, None, ResultOptions(), messages)
         except Exception as exc:
             error = exc if isinstance(exc, FireweaveError) else InternalError("start failed")
             if error is not exc:
@@ -461,7 +475,7 @@ def _implicit_start() -> FireweaveClient:
                 (logging.ERROR, f"{error.message} (FireWeave was not started; reads serve their defaults.)")
             )
         else:
-            messages = _install(
+            messages += _install(
                 resolved,
                 _signature(resolved, None, ResultOptions()),
                 client,
@@ -571,9 +585,11 @@ def check_fork() -> None:
         return
     if _LOCK_BOX.get("pid") != pid:
         _after_fork_in_child()  # a fork that bypassed the at-fork hook
+    messages: List[_Message] = []
     with _lock():
         if _S.pid != pid:
-            _rebuild_client()
+            _rebuild_client(messages)
+    _flush(messages)
 
 
 def _after_fork_in_child() -> None:
@@ -582,18 +598,18 @@ def _after_fork_in_child() -> None:
     _LOCK_BOX.update(lock=threading.Lock(), pid=os.getpid())
 
 
-def _rebuild_client() -> None:
+def _rebuild_client(messages: List[_Message]) -> None:
     s = _S
-    s.pid = os.getpid()
     if s.state == "ready" and s.resolved is not None:
         try:
-            s.client = _build_client(s.resolved, s.transport, s.results)
+            s.client = _build_client(s.resolved, s.transport, s.results, messages)
         except Exception as exc:
             error = exc if isinstance(exc, FireweaveError) else InternalError("start failed")
             s.state, s.error, s.client = "failed", error, _failed_client(error)
     elif s.state == "failed" and s.error is not None:
         s.client = _failed_client(s.error)
     # 'shutdown' keeps its closed client: no restart behind the app's back.
+    s.pid = os.getpid()  # last: other threads read the client without the lock as soon as the pid is right
 
 
 # -- the rest of fw ----------------------------------------------------------------

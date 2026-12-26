@@ -541,7 +541,7 @@ def test_a_forked_child_has_a_new_lock_and_an_empty_cache(through_start, start_p
     held = threading.Event()
 
     def hold():
-        with client.runtime._results._lock, _state._lock():
+        with client.runtime._lock, client.runtime._results._lock, _state._lock():
             held.set()
             release.wait(10)
 

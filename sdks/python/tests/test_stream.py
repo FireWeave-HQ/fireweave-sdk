@@ -251,6 +251,71 @@ class TestStart:
         assert [path for path, _, _ in server.requests] == ["/v1/control-points/evaluate"] * 2
         assert len(self.lines) == 1 and "refresh_interval" in self.lines[0]
 
+    def test_start_and_a_forked_child_do_not_hang_when_no_thread_can_start(self, server):
+        script = f"""
+import faulthandler, os
+from fireweave import EvaluationContext
+from fireweave.infrastructure.adapters import stream
+from fireweave.start import fw, start
+from test_stream import NoThread
+faulthandler.dump_traceback_later(5, exit=True)
+stream.Thread = NoThread
+lines = []
+start(key={KEY!r}, url={server.url!r}, env={{}}, stream=True, log=lines.append)
+read = lambda: fw.control_points.get_boolean_value("a", False, EvaluationContext("u-1"))
+assert read() is True and len(lines) == 1 and "can't start new thread" in lines[0], lines
+if os.fork() == 0:
+    os._exit(0 if read() and len(lines) == 1 else 1)
+print(os.waitstatus_to_exitcode(os.wait()[1]))
+"""
+        environment = {**os.environ, "PYTHONPATH": os.pathsep.join([os.path.dirname(__file__), *sys.path])}
+        done = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, timeout=20, env=environment)
+        assert (done.returncode, done.stdout) == (0, "0\n"), done.stderr
+
+    @pytest.mark.skipif(not hasattr(os, "fork"), reason="POSIX only")
+    @pytest.mark.filterwarnings("ignore:.*fork.*:DeprecationWarning")
+    @pytest.mark.parametrize("stream", [True, False])
+    def test_all_threads_of_a_forked_child_get_the_same_new_client(self, server, stream):
+        start(key=KEY, url=server.url, env={}, stream=stream, log=lambda line: None)
+        parent = fw.client()
+        until(lambda: len(server.streams) == stream)
+        (waits, go), (ends_at, end) = os.pipe(), os.pipe()
+        children = []
+        for _ in range(4):
+            pid = os.fork()
+            if pid == 0:  # pragma: no cover - runs in the child
+                code = 1
+                try:
+                    sys.setswitchinterval(1e-5)
+                    together, clients = threading.Barrier(8), []
+
+                    def first_use(together=together, clients=clients):
+                        together.wait()
+                        clients.append(fw.client())
+                        self.read()
+
+                    threads = [threading.Thread(target=first_use, daemon=True) for _ in range(8)]
+                    for thread in threads:
+                        thread.start()
+                    for thread in threads:
+                        thread.join(5)
+                    os.read(waits, 1)
+                    fw.shutdown()
+                    os.read(ends_at, 1)
+                    code = 0 if len(clients) == 8 and len(set(clients)) == 1 and clients[0] is not parent else 2
+                finally:
+                    os._exit(code)
+            children.append(pid)
+        until(lambda: len(server.requests) - len(server.stream_requests()) >= 4)
+        until(lambda: len(server.streams) >= 5 * stream, "each child has a stream")
+        time.sleep(0.2)  # time for one that is too many
+        opened = len(server.streams)
+        os.write(go, b"1" * 4)
+        until(lambda: len(server.streams) == stream, "only the stream of the parent is left")
+        os.write(end, b"1" * 4)
+        ends = [os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]) for pid in children]
+        assert (ends, opened) == ([0] * 4, 5 * stream)
+
     def test_a_transport_option_has_no_stream_one_log_line(self, server):
         self.start(server, transport=lambda *a: (200, {"decisions": [{"controlPointKey": "a", "value": True, "found": True}]}))
         until(lambda: self.lines and no_stream_thread())

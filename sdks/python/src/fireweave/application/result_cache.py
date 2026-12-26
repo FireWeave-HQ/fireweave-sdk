@@ -113,6 +113,8 @@ class ResultCache:
         self._max_entries = limits.max_entries or _DEFAULT_MAX_ENTRIES
         self._max_bytes = limits.max_bytes or _DEFAULT_MAX_BYTES
         self._stream: Optional[_Stream] = None
+        #: Called in a forked child too: the runtime has a lock of its own.
+        self.on_fork: Callable[[], None] = lambda: None
         self._empty()
         _CACHES.add(self)
 
@@ -424,6 +426,7 @@ class ResultCache:
 
     def _after_fork_in_child(self) -> None:
         self._empty()
+        self.on_fork()
         # Opened by the first read, not here: many children never read, or only call exec.
         self._stream_of_parent = self._stream is not None
 
