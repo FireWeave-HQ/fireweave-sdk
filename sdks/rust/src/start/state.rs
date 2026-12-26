@@ -23,10 +23,10 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use crate::{
-    init_fireweave, redact_secrets, BackendAdapter, ControlPointsNamespace, ErrorKind,
+    init_fireweave_with, redact_secrets, BackendAdapter, ControlPointsNamespace, ErrorKind,
     EvaluationContext, FireweaveClient, FireweaveError, FireweaveRuntime, FlagResolution,
     InitOptions, JsonValue, LifecycleState, Mode, RegisterTargetOptions, RegisterTargetResult,
-    RuntimeConfig, TargetKind,
+    ResultOptions, RuntimeConfig, TargetKind, TargetResults,
 };
 
 use super::channel::{sdk_channel, sdk_version, Channel};
@@ -77,6 +77,8 @@ struct Signature {
     allowed_hosts: Option<Vec<String>>,
     instance_id: Option<String>,
     control_points: Option<BTreeMap<String, bool>>,
+    /// With the defaults filled in, in remote mode only.
+    results: Option<ResultOptions>,
 }
 
 fn trimmed_option(value: Option<&str>) -> Option<String> {
@@ -87,7 +89,7 @@ fn trimmed_option(value: Option<&str>) -> Option<String> {
 }
 
 impl Signature {
-    fn of(r: &Resolved, instance_id: Option<&str>) -> Self {
+    fn of(r: &Resolved, instance_id: Option<&str>, results: &ResultOptions) -> Self {
         Signature {
             mode: r.mode,
             url: r.url.clone(),
@@ -95,6 +97,7 @@ impl Signature {
             allowed_hosts: r.allowed_hosts.clone(),
             instance_id: trimmed_option(instance_id),
             control_points: (r.mode == Mode::Local).then(|| r.control_points.local_values()),
+            results: (r.mode == Mode::Remote).then(|| results.clone()),
         }
     }
 
@@ -115,6 +118,7 @@ impl Signature {
             self.control_points != other.control_points,
             "control_points",
         );
+        add(self.results != other.results, "result options");
         out
     }
 }
@@ -183,6 +187,19 @@ impl Singleton {
         }
     }
 
+    fn note_local_key(&mut self, lines: &mut Vec<String>, key: &str) {
+        let missing = self
+            .resolved
+            .as_ref()
+            .is_some_and(|r| r.mode == Mode::Local && !r.control_points.contains_key(key));
+        if missing {
+            self.warn_once(
+                lines,
+                format!("[fireweave:local] {key:?} is not in your control points ({CONTROL_POINTS_FILE}), so it gets its default. Add it there to try it locally."),
+            );
+        }
+    }
+
     /// Forgets a failed or shut-down start, keeping the warned set, the log
     /// sink and the instance key (it identifies the process, so a key handed
     /// out before a failed or shut-down start stays the same after it).
@@ -202,6 +219,7 @@ impl Singleton {
     fn start_locked(
         &mut self,
         options: StartOptions,
+        results: ResultOptions,
         implicit: bool,
     ) -> (Vec<String>, Result<(), FireweaveError>) {
         let mut lines = Vec::new();
@@ -214,8 +232,10 @@ impl Singleton {
             version: sdk_version().to_string(),
             channel: sdk_channel(),
         };
-        let r = match resolve(&options, &*lookup, &build) {
-            Ok(r) => r,
+        let resolved = resolve(&options, &*lookup, &build)
+            .and_then(|r| results.with_defaults().map(|results| (r, results)));
+        let (r, mut results) = match resolved {
+            Ok(resolved) => resolved,
             Err(err) => {
                 if self.state == StartState::Ready {
                     // A bad second start never takes down the running client.
@@ -236,7 +256,7 @@ impl Singleton {
                 return (lines, Err(err));
             }
         };
-        let sig = Signature::of(&r, options.instance_id.as_deref());
+        let sig = Signature::of(&r, options.instance_id.as_deref(), &results);
 
         if self.state == StartState::Ready {
             let diff = match &self.sig {
@@ -279,7 +299,14 @@ impl Singleton {
             }
         }
 
-        let client = match init_fireweave(init_options(&r)) {
+        if r.mode == Mode::Remote {
+            // The core would log this line now, while the singleton is locked.
+            if let Some(line) = results.useless_stream() {
+                self.warn_once(&mut lines, line.to_string());
+                results.stream = false;
+            }
+        }
+        let client = match init_fireweave_with(init_options(&r), results) {
             Ok(client) => client,
             Err(err) => {
                 self.state = StartState::Failed;
@@ -295,6 +322,8 @@ impl Singleton {
                 return (lines, Err(err));
             }
         };
+
+        client.runtime().on_failed_call(observe_remote);
 
         for w in &r.warnings {
             self.warn_once(&mut lines, w.clone());
@@ -343,6 +372,30 @@ fn route_line(line: &str) {
     emit(log, vec![line.to_string()]);
 }
 
+/// The core's line about a change stream that is not available, once for the
+/// life of the process.
+fn warn_line_once(line: &str) {
+    let mut lines = Vec::new();
+    let log = {
+        let mut st = lock();
+        st.warn_once(&mut lines, line.to_string());
+        st.log.clone()
+    };
+    emit(log, lines);
+}
+
+/// A read of a `for_target` result notes a missing local control point, as
+/// each other read does.
+fn note_local_key(control_point_key: &str) {
+    let mut lines = Vec::new();
+    let log = {
+        let mut st = lock();
+        st.note_local_key(&mut lines, control_point_key);
+        st.log.clone()
+    };
+    emit(log, lines);
+}
+
 fn local_line(r: &Resolved) -> String {
     let why = if r.mode_source == MODE_SOURCE_ENVIRONMENT {
         format!(
@@ -370,7 +423,8 @@ fn init_options(r: &Resolved) -> InitOptions {
             let options = InitOptions::remote(
                 r.key.clone().unwrap_or_default(),
                 r.url.clone().unwrap_or_default(),
-            );
+            )
+            .with_log(warn_line_once);
             match &r.allowed_hosts {
                 Some(hosts) => options.with_allowed_hosts(hosts.clone()),
                 None => options,
@@ -412,9 +466,27 @@ fn init_options(r: &Resolved) -> InitOptions {
 /// # Ok::<(), fireweave::FireweaveError>(())
 /// ```
 pub fn start(options: StartOptions) -> Result<(), FireweaveError> {
+    start_with(options, ResultOptions::default())
+}
+
+/// [`start`] with results in memory and the change stream. They have an
+/// effect in remote mode only.
+///
+/// ```no_run
+/// use fireweave::start::{start_with, StartOptions};
+/// use fireweave::ResultOptions;
+/// use std::time::Duration;
+///
+/// start_with(
+///     StartOptions::default(),
+///     ResultOptions::default().with_refresh_interval(Duration::from_secs(30)),
+/// )?;
+/// # Ok::<(), fireweave::FireweaveError>(())
+/// ```
+pub fn start_with(options: StartOptions, results: ResultOptions) -> Result<(), FireweaveError> {
     let (lines, result, log) = {
         let mut st = lock();
-        let (lines, result) = st.start_locked(options, false);
+        let (lines, result) = st.start_locked(options, results, false);
         (lines, result, st.log.clone())
     };
     emit(log, lines);
@@ -429,21 +501,14 @@ fn acquire(control_point_key: Option<&str>) -> Result<Arc<FireweaveClient>, Fire
         let mut st = lock();
         let mut lines = Vec::new();
         if st.state == StartState::Unstarted && !st.implicit_tried {
-            let (implicit_lines, _) = st.start_locked(StartOptions::default(), true);
+            let (implicit_lines, _) =
+                st.start_locked(StartOptions::default(), ResultOptions::default(), true);
             lines = implicit_lines;
         }
         let result = match st.state {
             StartState::Ready => {
                 if let Some(key) = control_point_key {
-                    let missing = st.resolved.as_ref().is_some_and(|r| {
-                        r.mode == Mode::Local && !r.control_points.contains_key(key)
-                    });
-                    if missing {
-                        st.warn_once(
-                            &mut lines,
-                            format!("[fireweave:local] {key:?} is not in your control points ({CONTROL_POINTS_FILE}), so it gets its default. Add it there to try it locally."),
-                        );
-                    }
+                    st.note_local_key(&mut lines, key);
                 }
                 st.client
                     .clone()
@@ -466,7 +531,7 @@ fn acquire(control_point_key: Option<&str>) -> Result<Arc<FireweaveClient>, Fire
 /// refused key, rate limiting or an unreachable endpoint is logged once per
 /// kind for the life of the process and becomes [`Status::last_error_kind`],
 /// so a revoked key does not look like a rollout at 0%. Observes only: the
-/// read has already resolved to its default.
+/// read gives its last known result or its default.
 fn observe_remote(kind: ErrorKind) {
     if !REMOTE_FAILURES.contains(&kind) {
         return;
@@ -501,13 +566,13 @@ fn remote_line(kind: ErrorKind, r: Option<&Resolved>) -> String {
             "[fireweave] {server} rejected the key from {source} (401, Authentication), so every read serves its default. Check that {source} holds this project's key (project-api-key_\u{2026}) and that it has not been revoked."
         ),
         ErrorKind::Authorization => format!(
-            "[fireweave] {server} refused the key from {source} (403, Authorization), so every read serves its default. Check that the key belongs to this project."
+            "[fireweave] {server} refused the key from {source} (403, Authorization), so reads serve the last known results, or their defaults where there is none. Check that the key belongs to this project."
         ),
         ErrorKind::RateLimited => format!(
-            "[fireweave] {server} is rate-limiting the key from {source} (429, RateLimited); reads serve their defaults until it recovers."
+            "[fireweave] {server} is rate-limiting the key from {source} (429, RateLimited); reads serve the last known results, or their defaults where there is none, until it recovers."
         ),
         _ => format!(
-            "[fireweave] Could not reach {server} ({kind}); reads serve their defaults until it is reachable. The endpoint comes from {endpoint}."
+            "[fireweave] Could not reach {server} ({kind}); reads serve the last known results, or their defaults where there is none, until it is reachable. The endpoint comes from {endpoint}."
         ),
     }
 }
@@ -518,9 +583,19 @@ fn remote_line(kind: ErrorKind, r: Option<&Resolved>) -> String {
 ///
 /// The permanent runtime has already validated the key, the default and the
 /// context, with the same `RuntimeConfig::default()` `init_fireweave` uses,
-/// so `resolve` goes straight to the started client's adapter; the decision
-/// is then built by the core runtime as usual.
+/// so `resolve` takes the result behind the started client's reads; the
+/// decision is then built by the core runtime as usual.
 struct Forwarder;
+
+/// The running client, if it still takes reads.
+fn acquire_ready(control_point_key: Option<&str>) -> Result<Arc<FireweaveClient>, FireweaveError> {
+    let client = acquire(control_point_key)?;
+    match client.runtime().state() {
+        LifecycleState::Ready | LifecycleState::Stale => Ok(client),
+        LifecycleState::Shutdown => Err(FireweaveError::new(ErrorKind::AlreadyClosed)),
+        _ => Err(FireweaveError::new(ErrorKind::NotReady)),
+    }
+}
 
 impl BackendAdapter for Forwarder {
     fn initialize(&self) -> Result<(), FireweaveError> {
@@ -532,19 +607,12 @@ impl BackendAdapter for Forwarder {
         control_point_key: &str,
         context: &EvaluationContext,
     ) -> Result<FlagResolution, FireweaveError> {
-        let client = acquire(Some(control_point_key))?;
-        let runtime = client.runtime();
-        match runtime.state() {
-            LifecycleState::Ready | LifecycleState::Stale => {
-                let resolution = runtime.adapter().resolve(control_point_key, context);
-                if let Err(err) = &resolution {
-                    observe_remote(err.kind);
-                }
-                resolution
-            }
-            LifecycleState::Shutdown => Err(FireweaveError::new(ErrorKind::AlreadyClosed)),
-            _ => Err(FireweaveError::new(ErrorKind::NotReady)),
-        }
+        let client = acquire_ready(Some(control_point_key))?;
+        client.runtime().resolve(control_point_key, context)
+    }
+
+    fn resolve_all(&self, context: &EvaluationContext) -> Result<TargetResults, FireweaveError> {
+        acquire_ready(None)?.runtime().resolve_all(context)
     }
 
     /// Never shuts anything: [`shutdown`] shuts the started client, never
@@ -587,6 +655,7 @@ pub fn client() -> &'static FireweaveClient {
         ));
         // Forwarder::initialize does nothing and never fails.
         let _ = runtime.initialize();
+        runtime.on_target_read(note_local_key);
         FireweaveClient::new(runtime)
     })
 }
@@ -594,7 +663,7 @@ pub fn client() -> &'static FireweaveClient {
 /// The core's control point namespace on [`client`]: the same nine read
 /// methods with the same signatures (`evaluate`, `get_boolean_value`,
 /// `get_string_value`, `get_number_value`, `get_object_value` and the four
-/// `*_details`).
+/// `*_details`), and `for_target`.
 ///
 /// ```
 /// use fireweave::EvaluationContext;
@@ -746,7 +815,8 @@ pub struct Status {
     /// for 403), throttled (`RateLimited`, 429) or fw-server could not be
     /// reached (`Network`, `Timeout`, `BackendUnavailable`); `None` when there
     /// was none since start. Each of these kinds is also logged once per
-    /// process. Reads keep serving defaults meanwhile.
+    /// process. Reads serve the last known results, or their defaults,
+    /// meanwhile.
     pub last_error_kind: Option<ErrorKind>,
 }
 

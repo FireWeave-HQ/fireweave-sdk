@@ -62,9 +62,11 @@
 //! error saying so. Call `start` first in `main`.
 //!
 //! In remote mode each read is one blocking request to fw-server with the
-//! core's request timeout and no cache, exactly as with
-//! [`crate::init_fireweave`]; inside an async executor, read from
-//! `spawn_blocking` (or `web::block`).
+//! core's request timeout, exactly as with [`crate::init_fireweave`]; inside
+//! an async executor, read from `spawn_blocking` (or `web::block`). When a
+//! call fails, a read gives the last known result for at most 24 hours, and
+//! then the caller's default. [`start_with`] can also keep results in memory
+//! for a time, so that most reads make no call.
 //!
 //! # Debugging
 //!
@@ -90,7 +92,8 @@ pub use options::{env_map, EnvFn, LogFn, StartOptions};
 #[doc(hidden)]
 pub use state::reset_for_tests;
 pub use state::{
-    client, control_points, identify, instance_key, shutdown, start, status, StartState, Status,
+    client, control_points, identify, instance_key, shutdown, start, start_with, status,
+    StartState, Status,
 };
 #[doc(hidden)]
 pub use test_hooks::{derive_instance_key_for_tests, resolve_for_tests, ResolvedForTests};

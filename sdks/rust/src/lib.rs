@@ -49,11 +49,13 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const SPEC_VERSION: &str = "0.1.0";
 
 // -- runtime / client / entry point ------------------------------------------
-pub use application::client::{ControlPointsNamespace, ExtensionResult, FireweaveClient};
-pub use application::mode::{init_fireweave, InitOptions};
+pub use application::client::{
+    ControlPointsNamespace, ExtensionResult, FireweaveClient, TargetControlPoints,
+};
+pub use application::mode::{init_fireweave, init_fireweave_with, InitOptions};
 pub use application::ports::{
     AsAny, BackendAdapter, EvaluateOptions, FlagResolution, RegisterTargetOptions,
-    RegisterTargetResult,
+    RegisterTargetResult, TargetResults,
 };
 pub use application::runtime::{
     FireweaveRuntime, LifecycleState, RuntimeConfig, DEFAULT_SHUTDOWN_TIMEOUT_MS,
@@ -74,6 +76,7 @@ pub use domain::context::{
 // -- decisions / types ----------------------------------------------------------
 pub use domain::decision::{reason, Decision};
 pub use domain::mode::Mode;
+pub use domain::result_options::{CacheOptions, ResultOptions};
 pub use domain::target::TargetKind;
 pub use domain::types::{ControlPointMetadata, FlagType, JsonValue};
 
@@ -87,3 +90,9 @@ pub use domain::validation::{
 pub use domain::errors::{
     redact_secrets, ErrorKind, FireweaveError, CONTROL_POINT_METADATA_ERROR_KIND_KEY,
 };
+
+/// The shared fixtures of `contracts/cache/`: they need the crate-private
+/// clock and stream, and files, which only `tests/` reads.
+#[cfg(test)]
+#[path = "../tests/unit/cache_contracts.rs"]
+mod cache_contracts;

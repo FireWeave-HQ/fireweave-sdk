@@ -1,0 +1,13 @@
+# Run by `tests/key_order.rs`. A package of its own: `preserve_order` as a
+# dev-dependency of the SDK would turn it on for each test of the SDK.
+[package]
+name = "key-order"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+fireweave = { path = "../.." }
+serde_json = { version = "1", features = ["preserve_order"] }
+
+[workspace]
