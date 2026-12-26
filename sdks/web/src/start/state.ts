@@ -523,6 +523,8 @@ export function setPersistenceFor(mode: Persistence): void {
 /** Store (or clear) the signed-in key, when persistence allows it. */
 export function rememberUser(s: Slot, user: string | undefined): void {
   if (s.config?.mode !== 'remote' || s.persistence !== 'localStorage') return;
+  // Another tab signed in somebody else: that record is not of this user, and the store does not touch it.
+  if (!ownsStorage(s)) removeItem(STORAGE_KEYS.results);
   s.storedUser = user;
   if (user === undefined) removeItem(STORAGE_KEYS.identity);
   else writeItem(STORAGE_KEYS.identity, user);

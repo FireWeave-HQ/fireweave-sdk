@@ -460,6 +460,27 @@ test('after a sign-out in one tab another tab writes no record again', async () 
   assert.notEqual(localStorage.getItem(RECORD), null);
 });
 
+test('a change of the user in this tab deletes the record of a user who signed in in another tab', async () => {
+  await begin();
+  await fw.identify('bob');
+  const [record, device] = [localStorage.getItem(RECORD)!, fw.deviceId()!];
+  for (const change of [() => fw.identify('carol'), () => fw.reset()]) {
+    localStorage.clear();
+    localStorage.setItem('fireweave.device-id', device);
+    server.answer = { decisions: { a: true } };
+    await reload();
+    await fw.identify('alice');
+    localStorage.setItem('fireweave.identity', 'bob');
+    localStorage.setItem(RECORD, record);
+    server.answer = offline;
+    await change();
+    assert.equal(localStorage.getItem(RECORD), null);
+    server.answer = { decisions: { a: true } };
+    await fw.client()!.runtime.refresh();
+    assert.notEqual(localStorage.getItem(RECORD), null, 'this tab stores its own results again');
+  }
+});
+
 test("start({ persistence: 'memory' }) deletes the record of an earlier visit", async () => {
   await begin();
   await reload({ persistence: 'memory' });
