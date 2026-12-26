@@ -226,14 +226,15 @@
       ]
     },
     {
-      "name": "an-object-comes-back-as-it-was-sent",
+      "name": "an-object-with-all-fields-of-the-default",
       "steps": [
         {
           "do": "answer",
           "status": 200,
           "decisions": {
             "a": {
-              "maxItems": 50
+              "maxItems": 50,
+              "extra": 1
             }
           }
         },
@@ -242,15 +243,15 @@
           "key": "a",
           "type": "object",
           "default": {
-            "maxItems": 20,
-            "banner": "x"
+            "maxItems": 20
           },
           "context": {
             "targetingKey": "u-1"
           },
           "expect": {
             "value": {
-              "maxItems": 50
+              "maxItems": 50,
+              "extra": 1
             },
             "reason": "TARGETING_MATCH",
             "calls": 1

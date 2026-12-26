@@ -530,8 +530,9 @@
       ]
     },
     {
-      "name": "no-refresh-interval-no-stream",
+      "name": "zero-interval-no-stream",
       "options": {
+        "refreshIntervalMs": 0,
         "stream": true
       },
       "steps": [

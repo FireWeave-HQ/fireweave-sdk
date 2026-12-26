@@ -2,13 +2,107 @@
   "schemaVersion": 1,
   "id": "cache-backoff",
   "suite": "cache",
-  "description": "After a failed call, reads that have a result make no call for one refreshInterval, for every target.",
+  "description": "After a failed call, reads that have a result make no call for 30 seconds, for every target.",
   "rules": [
     "RC-15"
   ],
   "profile": "server",
   "provisional": false,
   "cases": [
+    {
+      "name": "30-seconds-also-with-a-longer-interval",
+      "options": {
+        "refreshIntervalMs": 3600000
+      },
+      "steps": [
+        {
+          "do": "answer",
+          "status": 200,
+          "decisions": {
+            "a": true
+          }
+        },
+        {
+          "do": "read",
+          "key": "a",
+          "type": "boolean",
+          "default": false,
+          "context": {
+            "targetingKey": "u-1"
+          },
+          "expect": {
+            "value": true,
+            "reason": "TARGETING_MATCH",
+            "calls": 1
+          }
+        },
+        {
+          "do": "advance",
+          "ms": 3600000
+        },
+        {
+          "do": "answer",
+          "status": 500
+        },
+        {
+          "do": "read",
+          "key": "a",
+          "type": "boolean",
+          "default": false,
+          "context": {
+            "targetingKey": "u-1"
+          },
+          "expect": {
+            "value": true,
+            "reason": "STALE",
+            "calls": 1
+          }
+        },
+        {
+          "do": "answer",
+          "status": 200,
+          "decisions": {
+            "a": false
+          }
+        },
+        {
+          "do": "advance",
+          "ms": 29999
+        },
+        {
+          "do": "read",
+          "key": "a",
+          "type": "boolean",
+          "default": false,
+          "context": {
+            "targetingKey": "u-1"
+          },
+          "expect": {
+            "value": true,
+            "reason": "STALE",
+            "calls": 0
+          }
+        },
+        {
+          "do": "advance",
+          "ms": 1
+        },
+        {
+          "do": "read",
+          "key": "a",
+          "type": "boolean",
+          "default": true,
+          "context": {
+            "targetingKey": "u-1"
+          },
+          "expect": {
+            "value": false,
+            "reason": "TARGETING_MATCH",
+            "calls": 1
+          }
+        }
+      ]
+    },
     {
       "name": "all-targets-wait",
       "options": {

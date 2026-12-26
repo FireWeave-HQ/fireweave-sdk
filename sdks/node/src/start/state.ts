@@ -148,9 +148,9 @@ export function warnOnce(s: Slot, line: string): void {
   s.log(line);
 }
 
-/** Only what was set: a copy of this package without these options must compute the same signature. */
+/** Only what differs from the defaults: a copy of this package without these options must compute the same signature. */
 const resultOptions = ({ refreshIntervalMs, stream, cache }: ResultOptions): ResultOptions => ({
-  ...(refreshIntervalMs !== undefined && refreshIntervalMs !== 0 ? { refreshIntervalMs } : {}),
+  ...(refreshIntervalMs !== undefined && (refreshIntervalMs !== 0 || stream === true) ? { refreshIntervalMs } : {}),
   ...(stream === true ? { stream } : {}),
   ...(cache !== undefined ? { cache } : {}),
 });
@@ -279,7 +279,7 @@ export function startWith(options: StartOptions, implicit: boolean): void {
   const resolved = resolveStart(options, read, { version: SDK_VERSION, channel: SDK_CHANNEL });
   const results = validateResultOptions(options);
   if (!results.ok) throw results.error;
-  const signature = signatureOf(resolved, options);
+  const signature = signatureOf(resolved, results.value);
 
   if (s.state === 'starting' || s.state === 'ready') {
     if (signature === s.signature) return;
@@ -310,7 +310,7 @@ export function startWith(options: StartOptions, implicit: boolean): void {
 
   if (options.stream === true) letProcessExit('/v1/control-points/stream');
   const ready = s.ready;
-  const pending = initFireweave(initOptions(resolved, options, s, ready)).then(
+  const pending = initFireweave(initOptions(resolved, results.value, s, ready)).then(
     (client) => {
       if (s.ready !== ready) return undefined; // superseded by shutdown/restart
       s.state = 'ready';

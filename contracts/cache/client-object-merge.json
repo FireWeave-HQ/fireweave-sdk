@@ -1,0 +1,189 @@
+{
+  "schemaVersion": 1,
+  "id": "client-object-merge",
+  "suite": "cache",
+  "description": "A json value without a field of the default gets this field from the default.",
+  "rules": [
+    "RC-29"
+  ],
+  "profile": "client",
+  "provisional": false,
+  "cases": [
+    {
+      "name": "missing-fields-come-from-the-default",
+      "steps": [
+        {
+          "do": "answer",
+          "status": 200,
+          "decisions": {
+            "a": {
+              "maxItems": 50,
+              "theme": "dark"
+            }
+          }
+        },
+        {
+          "do": "load",
+          "context": {
+            "targetingKey": "u-1"
+          },
+          "expect": {
+            "calls": 1
+          }
+        },
+        {
+          "do": "read",
+          "key": "a",
+          "type": "object",
+          "default": {
+            "maxItems": 20,
+            "theme": "light",
+            "banner": {
+              "text": "x",
+              "size": 1
+            }
+          },
+          "expect": {
+            "value": {
+              "maxItems": 50,
+              "theme": "dark",
+              "banner": {
+                "text": "x",
+                "size": 1
+              }
+            },
+            "reason": "TARGETING_MATCH",
+            "calls": 0
+          }
+        }
+      ]
+    },
+    {
+      "name": "only-the-first-level",
+      "steps": [
+        {
+          "do": "answer",
+          "status": 200,
+          "decisions": {
+            "a": {
+              "banner": {
+                "text": "y"
+              },
+              "theme": null
+            }
+          }
+        },
+        {
+          "do": "load",
+          "context": {
+            "targetingKey": "u-1"
+          },
+          "expect": {
+            "calls": 1
+          }
+        },
+        {
+          "do": "read",
+          "key": "a",
+          "type": "object",
+          "default": {
+            "maxItems": 20,
+            "theme": "light",
+            "banner": {
+              "text": "x",
+              "size": 1
+            }
+          },
+          "expect": {
+            "value": {
+              "maxItems": 20,
+              "theme": null,
+              "banner": {
+                "text": "y"
+              }
+            },
+            "reason": "TARGETING_MATCH",
+            "calls": 0
+          }
+        }
+      ]
+    },
+    {
+      "name": "a-list-is-one-value",
+      "steps": [
+        {
+          "do": "answer",
+          "status": 200,
+          "decisions": {
+            "a": [
+              1
+            ]
+          }
+        },
+        {
+          "do": "load",
+          "context": {
+            "targetingKey": "u-1"
+          },
+          "expect": {
+            "calls": 1
+          }
+        },
+        {
+          "do": "read",
+          "key": "a",
+          "type": "object",
+          "default": {
+            "maxItems": 20,
+            "theme": "light",
+            "banner": {
+              "text": "x",
+              "size": 1
+            }
+          },
+          "expect": {
+            "value": [
+              1
+            ],
+            "reason": "TARGETING_MATCH",
+            "calls": 0
+          }
+        },
+        {
+          "do": "read",
+          "key": "a",
+          "type": "object",
+          "default": [
+            1,
+            2,
+            3
+          ],
+          "expect": {
+            "value": [
+              1
+            ],
+            "reason": "TARGETING_MATCH",
+            "calls": 0
+          }
+        }
+      ]
+    }
+  ],
+  "compatibility": {
+    "node": "not-applicable",
+    "web": "pass",
+    "python": "not-applicable",
+    "go": "not-applicable",
+    "java": "not-applicable",
+    "rust": "not-applicable",
+    "swift": "pass",
+    "dart": "pass"
+  },
+  "limitations": {
+    "node": "client fixture; this SDK keeps the results of many targets and has no timer",
+    "python": "client fixture; this SDK keeps the results of many targets and has no timer",
+    "go": "client fixture; this SDK keeps the results of many targets and has no timer",
+    "java": "client fixture; this SDK keeps the results of many targets and has no timer",
+    "rust": "client fixture; this SDK keeps the results of many targets and has no timer"
+  }
+}

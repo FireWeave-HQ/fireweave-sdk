@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "cache-unauthorized",
   "suite": "cache",
-  "description": "A 401 deletes all results.",
+  "description": "A 401 deletes all results of a server SDK.",
   "rules": [
     "RC-12"
   ],

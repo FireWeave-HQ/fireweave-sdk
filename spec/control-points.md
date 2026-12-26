@@ -38,6 +38,9 @@ language: `controlPoints` (TS, Java, Swift, Dart), `control_points` (Python, Rus
 (`decision.schema.json`). Both take the same arguments, so a caller upgrades from one to the
 other without restructuring the call.
 
+`getObjectValue` and `getObjectDetails` fill each first-level field that the value does not have from an
+object `default` (`result-cache.md` RC-29).
+
 Naming follows each language's idiom (`get_boolean_value`, `GetBooleanValue`) but the
 **method set and its semantics do not vary**. A language missing any of the nine fails
 `conformance/surface/`.
@@ -75,7 +78,7 @@ until they are older than `maxAge` (24 hours by default), and the next successfu
 them. Switching every read to its default on one 429, 5xx or network blip would roll every user
 back at once; that is a worse outcome than serving decisions that are a little old, and it is
 exactly what `STALE` exists to report. Only a control point with no earlier success, or with a last
-known result that is too old, falls back to defaults with `ERROR`. A 401 deletes the results. The
+known result that is too old, falls back to defaults with `ERROR`. In a server SDK a 401 deletes the results. The
 rules, the options and the limits are in [`result-cache.md`](./result-cache.md).
 
 **Why a return rather than an exception.** These calls sit in request and render paths. If

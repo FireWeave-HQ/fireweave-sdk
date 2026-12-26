@@ -22,6 +22,8 @@ const adapter = new FireweaveRemoteAdapter({
 
 `https` is required for non-loopback hosts. Plain `http` is permitted on loopback only, for the local stub.
 
+Results in memory, last known results and the stream ([spec/result-cache.md](../spec/result-cache.md)) come with `start()` and `initFireweave()`. A `FireweaveRuntime` that you build around the adapter yourself does not have them: each read is one call, and a failed call gives the default.
+
 ## Wire protocol
 
 Full contract: [spec/remote-protocol.md](../spec/remote-protocol.md). Auth is `Authorization: Bearer <FW_PROJECT_API_KEY>` on every call.

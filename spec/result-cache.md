@@ -28,7 +28,7 @@ An app that updates from 3.1 and changes no code gets the following.
 - **[RC-2]** Every new behaviour comes from a new option or a new function. `refreshInterval` is, by
   default, what 3.1 does: `0` in a server SDK, no timer on the web and in an app, 30 seconds in Dart and
   Swift on a server. `stream` is off by default.
-- **[RC-3]** One thing changes without an option: a call that **fails** (section 3) gives the last known
+- **[RC-3]** One change needs no option (RC-29 is the other): a call that **fails** (section 3) gives the last known
   result with the reason `STALE`, while that result is younger than `maxAge` (24 hours by default).
   3.1 gave the default with `ERROR` on a server, and gave `STALE` without an end in a client.
 - **[RC-4]** There is no new error kind: the 15 kinds of `errors.schema.json` stay. When the last known
@@ -43,10 +43,13 @@ An app that updates from 3.1 and changes no code gets the following.
 - **[RC-8]** `fw.subscribe` (web), `fw.changes` (Dart) and `fw.updates` (Swift) keep their types. They
   fire when they fire in 3.1, and also when a refresh that comes from a new option gives a different
   result. `onChange` is a new function.
+- **[RC-29]** The second change without an option: a json value that is an object gets each field that it
+  does not have from the default of the read, when that default is an object. Only the first level counts:
+  a field that the value has stays as it is, also with `null` or an object. A list is one value. It also
+  holds for a last known result and for `forTarget`. Only the control point engine gives json values, and
+  no project had one before this version, so no result of an existing app changes.
 - **[RC-9]** Public types stay usable. A new field is optional. A new method of an interface that a
   customer can implement has a default body, or is in a second, optional interface.
-
-An SDK returns the value as fw-server sent it. It does not add the fields of the default to an object.
 
 ## 2. Options
 
@@ -55,7 +58,7 @@ The customer sets them at start. Names follow each language (`refreshIntervalMs`
 
 | Option | Sets | Default | Limits |
 | --- | --- | --- | --- |
-| `refreshInterval` | how long a result is new | see RC-2 | 30 seconds to 24 hours, or `0` |
+| `refreshInterval` | how long a result is new | see RC-2; 30 seconds in a server SDK with `stream` | 30 seconds to 24 hours, or `0` |
 | `stream` | one connection that announces each change (section 7) | off | |
 | `cache.maxAge` | how long a result is used after a failed call | 24 hours | 1 minute to 30 days |
 | `cache.maxAgeFor` | another `maxAge` for one control point | none | those of `maxAge` |
@@ -69,8 +72,9 @@ The customer sets them at start. Names follow each language (`refreshIntervalMs`
 
 - **[RC-11]** A call **fails** when it gives no results: no answer, a timeout, 403, 404, 429, a 5xx, or a
   200 that is not valid JSON (an HTML page of a proxy).
-- **[RC-12]** A **401** is not a failed call: the key is wrong or a person revoked it. The SDK deletes all
-  its results. The read gives the default with `ERROR` and `Authentication`.
+- **[RC-12]** In a server SDK a **401** is not a failed call: the key is wrong or a person revoked it. The SDK
+  deletes all its results. The read gives the default with `ERROR` and `Authentication`. A client SDK does
+  what 3.1 does (RC-1): it keeps its results and gives them with `STALE`, as after a failed call.
 - **[RC-13]** A **400** is about one bad target, not about the network. The read gives the default with
   `ERROR`. It changes nothing for other targets.
 
@@ -87,7 +91,7 @@ control point:
 1. **New.** `refreshInterval` is more than 0, the result is younger than `refreshInterval`, and no
    stream message named it since its call started: give it, with its own reason. No call. **[RC-14]**
 2. **Waiting after a failure.** `refreshInterval` is more than 0, there is a result, and a call for any
-   target failed less than `refreshInterval` ago: give the last known result (step 5). No call. The
+   target failed less than 30 seconds ago (the shortest `refreshInterval`): give the last known result (step 5). No call. The
    first call that succeeds ends the wait. A target without a result is not held back: it goes to
    step 3. **[RC-15]**
 3. **Call.** Ask fw-server for this control point. When `refreshInterval` is more than 0, reads of the
@@ -143,7 +147,7 @@ Results in a server SDK are only in memory. After a restart the cache is empty.
   or at once when the network is back.
 - **[RC-27]** `onChange` gives the keys of the control points with a different value. The same values
   after a refresh are not a change.
-- **[RC-28]** `reset()` and a 401 delete the results. When the target changes during a load, the answer
+- **[RC-28]** `reset()` deletes the results. When the target changes during a load, the answer
   for the previous target is dropped.
 
 ## 8. The stream
@@ -165,11 +169,12 @@ announces the **names** of the control points that changed, never a value.
   once. It does the same after a 503 with the error `SERVER_STOPPING`.
 - **[ST-6]** 30 seconds without a byte (two missed heartbeats) end the stream.
 - **[ST-7]** When it cannot open a stream (no answer, any other 5xx or 4xx, an HTML page), the SDK tries
-  again after a random time from 1 to 5 minutes. After a 400, 401 or 404 it does not try again. A 401
-  also deletes all results (RC-12).
+  again after a random time from 1 to 5 minutes. After a 400, 401 or 404 it does not try again. In a
+  server SDK a 401 also deletes all results (RC-12).
 - **[ST-8]** Without a stream everything else works as before, with one log line for the life of the
   process. An old fw-server (404) and an organization without the control point engine (503) are such
   cases. The state of the SDK does not change.
 - **[ST-9]** Shutdown closes the stream. An open stream does not change `status`.
-- **[ST-10]** In a server SDK with `refreshInterval` 0 there is no result to refresh. The SDK then opens no
-  stream and writes one log line that names `refreshInterval`.
+- **[ST-10]** In a server SDK, `stream` without a `refreshInterval` sets it to 30 seconds. With an explicit `0`
+  there is no result to refresh: the SDK opens no stream and writes one log line that names
+  `refreshInterval`.

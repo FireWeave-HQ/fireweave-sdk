@@ -10,6 +10,7 @@ import {
   DEFAULT_MAX_AGE_MS,
   DEFAULT_MAX_BYTES,
   DEFAULT_MAX_ENTRIES,
+  SHORTEST_REFRESH_MS,
   type ResultOptions,
 } from '../domain/result-options.js';
 import type { CanonicalContext, JsonValue } from '../domain/types.js';
@@ -141,9 +142,10 @@ export class ResultCache {
     return entry.call > changed && age(entry.at) < this.refreshIntervalMs;
   }
 
-  /** RC-15: the error of a call that failed less than one refresh interval ago. */
+  /** RC-15: the error of a call that failed less than 30 seconds ago. Without a refresh interval no read waits. */
   private waiting(): FireweaveError | undefined {
-    return this.failure !== undefined && age(this.failure.at) < this.refreshIntervalMs ? this.failure.error : undefined;
+    const waitMs = Math.min(this.refreshIntervalMs, SHORTEST_REFRESH_MS);
+    return this.failure !== undefined && age(this.failure.at) < waitMs ? this.failure.error : undefined;
   }
 
   /** RC-16: with a refresh interval, the same question at the same time is one call. */

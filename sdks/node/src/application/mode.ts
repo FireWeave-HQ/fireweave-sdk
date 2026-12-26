@@ -85,7 +85,7 @@ function followChanges(options: InitFireweaveRemoteOptions, runtime: FireweaveRu
     }
   };
   if (!options.refreshIntervalMs) {
-    log('[fireweave] stream: true has no effect without refreshIntervalMs: each read already asks fw-server. Set refreshIntervalMs to 30000 or more.');
+    log('[fireweave] stream: true has no effect with refreshIntervalMs: 0, because each read already asks fw-server. Remove refreshIntervalMs, or set it to 30000 or more.');
     return;
   }
   const close = openChangeStream({
@@ -101,10 +101,11 @@ function followChanges(options: InitFireweaveRemoteOptions, runtime: FireweaveRu
   });
 }
 
-async function initRemote(options: InitFireweaveRemoteOptions): Promise<FireweaveClient> {
+async function initRemote(given: InitFireweaveRemoteOptions): Promise<FireweaveClient> {
+  const validated = validateResultOptions(given);
+  if (!validated.ok) throw validated.error;
+  const options = validated.value;
   const { apiKey, apiUrl, allowedHosts, fetch } = options;
-  const results = validateResultOptions(options);
-  if (!results.ok) throw results.error;
 
   const adapter = new FireweaveRemoteAdapter({
     apiKey,

@@ -106,6 +106,12 @@ function invalidRead(controlPointKey: string, expectedType: ExpectedFlagType, de
   return defaultResult.ok ? undefined : defaultResult.error;
 }
 
+/** RC-29: an object value gets the first-level fields that only the default has. */
+function withDefaultFields(value: JsonValue, expectedType: ExpectedFlagType, defaultValue: JsonValue): JsonValue {
+  const isRecord = (v: JsonValue): v is { [key: string]: JsonValue } => v !== null && typeof v === 'object' && !Array.isArray(v);
+  return expectedType === 'object' && isRecord(value) && isRecord(defaultValue) ? { ...defaultValue, ...value } : value;
+}
+
 /**
  * H-2: non-Fireweave (vendor/internal) exception text never reaches the
  * outward errorMessage — the fixed taxonomy message is used and the original
@@ -336,7 +342,7 @@ export class FireweaveRuntime {
       return this.errorDecision(controlPointKey, defaultValue, new FireweaveError('ControlPointNotFound', { metadata: meta }));
     }
 
-    const value = resolution.value ?? null;
+    const value = withDefaultFields(resolution.value ?? null, expectedType, defaultValue);
     if (!matchesExpectedType(value, expectedType)) {
       return this.errorDecision(controlPointKey, defaultValue, new FireweaveError('TypeMismatch'));
     }

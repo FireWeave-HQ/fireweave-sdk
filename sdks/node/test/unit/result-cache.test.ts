@@ -158,6 +158,20 @@ describe('start(): results and forTarget', () => {
     assert.doesNotThrow(() => start({ key: KEY, env: {}, log, refreshIntervalMs: 0 }));
     assert.throws(() => start({ key: KEY, env: {}, log, refreshIntervalMs: 30_000 }), /different configuration/);
   });
+
+  it('SP-20: stream alone is the same as stream with 30 seconds, and not the same as stream with 0', () => {
+    start({ key: KEY, env: {}, log, fetch, stream: true });
+    assert.doesNotThrow(() => start({ key: KEY, env: {}, log, stream: true, refreshIntervalMs: 30_000 }));
+    assert.throws(() => start({ key: KEY, env: {}, log, stream: true, refreshIntervalMs: 0 }), /different configuration/);
+  });
+
+  it('stream with an explicit 0 opens no stream and says so once', async () => {
+    const lines: string[] = [];
+    start({ key: KEY, env: {}, fetch, stream: true, refreshIntervalMs: 0, log: (line) => void lines.push(line) });
+    for (let n = 0; n < 2; n += 1) await fw.controlPoints.getBooleanValue('a', false, { targetingKey: 'u-1' });
+    assert.equal(calls.length, 2);
+    assert.deepEqual(lines.map((line) => line.includes('refreshIntervalMs: 0')), [true]);
+  });
 });
 
 it('surface: the server SDK has forTarget with the nine methods, without a context', () => {
