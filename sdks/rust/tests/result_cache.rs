@@ -6,6 +6,7 @@
 #[allow(dead_code)] // each test file uses a part of it
 mod support;
 
+use std::sync::mpsc::channel;
 use std::sync::{Arc, Barrier, Mutex, MutexGuard};
 use std::thread;
 use std::time::Duration;
@@ -189,6 +190,39 @@ fn a_failed_call_gives_the_last_known_result_and_status_still_has_its_kind() {
     assert_eq!(read().error_kind, Some(ErrorKind::Authentication));
     server.answer_with(|_, stream| respond(stream, 503, "{}"));
     assert_eq!(read().error_kind, Some(ErrorKind::BackendUnavailable));
+    start::reset_for_tests();
+}
+
+/// The log function gets the line about a failed call. Its own read must not
+/// wait for that same call.
+#[test]
+fn a_log_function_can_read_the_control_point_whose_call_failed() {
+    let _guard = fresh();
+    let server = Server::start(|_, stream| respond(stream, 503, "{}"));
+    let read_one = || start::control_points().get_boolean_details("a", false, Some(&user("u-1")));
+    let read_all = || {
+        let target = start::control_points().for_target(&user("u-1"));
+        target.get_boolean_details("a", false)
+    };
+    let reads: [fn() -> Decision; 2] = [read_one, read_all];
+    for read in reads {
+        start::reset_for_tests();
+        let (logged, from_log) = channel();
+        let logged = Mutex::new(logged);
+        let options = StartOptions {
+            log: Some(Arc::new(move |_line| {
+                let _ = lock(&logged).send(read().error_kind);
+            })),
+            ..options(&server.url, &Lines::default())
+        };
+        start::start_with(options, thirty_seconds()).unwrap();
+        let (done, outer) = channel();
+        thread::spawn(move || done.send(read().error_kind));
+        let limit = Duration::from_secs(10);
+        let failed = Ok(Some(ErrorKind::BackendUnavailable));
+        assert_eq!(from_log.recv_timeout(limit), failed, "in the log function");
+        assert_eq!(outer.recv_timeout(limit), failed);
+    }
     start::reset_for_tests();
 }
 
