@@ -23,8 +23,7 @@ Never send PostHog `phc_` / `phs_` / `phx_` keys on this path.
 | `POST` | `/v1/control-points/evaluate` | [`remote-evaluate.schema.json`](./remote-evaluate.schema.json) | Batch control-point evaluation (side-effect-free) |
 | `POST` | `/v1/capture` | [`remote-capture.schema.json`](./remote-capture.schema.json) | Exposures / signals / events batch |
 | `POST` | `/v1/targets/register` | [`remote-register-target.schema.json`](./remote-register-target.schema.json) | Register a user or device for targeting (implemented by all seven SDKs) |
-
-Optional later: `GET /v1/control-points/definitions` for local-eval parity.
+| `POST` | `/v1/control-points/stream` | [`remote-stream.schema.json`](./remote-stream.schema.json) | Names of changed control points, as server-sent events (optional; `stream: true`) |
 
 **Version 3 (ADR-0013).** The control-point names above are the wire.
 
@@ -55,7 +54,7 @@ two projects using the same raw id are different targets.
 
 `@fireweaveai/web-sdk` speaks this same protocol from a browser. Three things differ, and each is a server-side obligation rather than an SDK one.
 
-**Any origin.** Browser callers arrive from origins fw-server cannot enumerate, so `/v1/control-points/evaluate`, `/v1/capture`, and `/v1/targets/register` accept **any** `Origin`. The preflight must allow the `authorization` and `content-type` request headers, and should set a `Max-Age` so a preflight is not paid on every evaluate. This is not a relaxed boundary: these routes authenticate by bearer token and ignore cookies, so origin never protected them.
+**Any origin.** Browser callers arrive from origins fw-server cannot enumerate, so `/v1/control-points/evaluate`, `/v1/control-points/stream`, `/v1/capture`, and `/v1/targets/register` accept **any** `Origin`. The preflight must allow the `authorization` and `content-type` request headers, and should set a `Max-Age` so a preflight is not paid on every evaluate. This is not a relaxed boundary: these routes authenticate by bearer token and ignore cookies, so origin never protected them.
 
 **The key is the whole boundary.** A browser key is public by construction — anything in a bundle is readable. It must therefore be scoped to `control-points:evaluate` + `events:write` and rate-limited per key. Do **not** issue a browser a key carrying `attest:write` or any deploy-time scope. fw-server implements this as a distinct `fw_public_…` key family carrying exactly those scopes; its attest plane rejects that family outright, and the runtime-proxy routes answer `429` with a `Retry-After` header when a key exceeds its per-key limit. Where the app has a same-origin backend, injecting the key server-side (a BFF) remains the better pattern and avoids the question entirely.
 
@@ -86,6 +85,29 @@ Request:
 
 Response decisions are compatible with [`decision.schema.json`](./decision.schema.json)
 (`controlPointKey`, `value`, `reason`) plus `found` / `enabled` for adapter resolution.
+
+## Stream (sketch)
+
+`POST /v1/control-points/stream` with `Content-Type: application/json` and the body `{}`. The answer is a
+`text/event-stream`: a comment line at once and every 15 seconds, and one message about 1 second after
+a change.
+
+```
+: ok
+
+event: change
+data: {"keys":["checkout-v2"],"spreadMs":1000}
+```
+
+No `keys` means that all control points can be different. The server ends a stream after 30 minutes.
+
+| Answer | The SDK opens the stream again |
+| --- | --- |
+| the stream ends, or 503 `SERVER_STOPPING` | after a random time from 0 to 20 seconds, never at once |
+| 503 `STREAM_NOT_AVAILABLE` or `STREAM_LIMIT_REACHED`, 502, any other failure | after a random time from 1 to 5 minutes |
+| 400, 401, 404 | not again |
+
+Without a stream the SDK works as before. Rules: [`result-cache.md`](./result-cache.md) section 8.
 
 ## Capture (sketch)
 

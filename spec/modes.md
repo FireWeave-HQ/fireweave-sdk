@@ -19,7 +19,7 @@ initFireweave({ mode: 'local',  local: { controlPoints: { … } } })
 back to local mode when credentials are absent.
 
 **Why this is a hard rule.** With inference, a missing or mistyped credential in production
-silently becomes local evaluation: every control point serves its seeded or caller default,
+silently becomes local mode: every control point serves its seeded or caller default,
 nothing raises, and the boot log is green. The observable symptom is a feature that never
 ramps, which is indistinguishable from a rollout nobody started. Requiring `mode` makes that
 state unreachable by accident — `remote` without credentials is a boot error, and `local` in

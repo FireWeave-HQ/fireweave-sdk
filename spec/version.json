@@ -14,12 +14,14 @@
     "fireweave-sdk.schema.json",
     "remote-evaluate.schema.json",
     "remote-capture.schema.json",
-    "remote-register-target.schema.json"
+    "remote-register-target.schema.json",
+    "remote-stream.schema.json"
   ],
   "remoteProtocol": {
     "evaluatePath": "/v1/control-points/evaluate",
     "capturePath": "/v1/capture",
     "registerTargetPath": "/v1/targets/register",
+    "streamPath": "/v1/control-points/stream",
     "auth": "Authorization: Bearer <Fireweave project/runtime key>",
     "doc": "remote-protocol.md"
   }
