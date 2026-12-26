@@ -67,8 +67,6 @@ export class InMemoryAdapter implements BackendAdapter {
   private fault: InMemoryFault | undefined;
   private readonly initError: FireweaveErrorKind | undefined;
   private readonly initGate: { promise: Promise<void> } | undefined;
-  private readonly exposures: Exposure[] = [];
-  private readonly signals: Signal[] = [];
   private closed = false;
 
   constructor(options: InMemoryAdapterOptions = {}) {
@@ -147,24 +145,24 @@ export class InMemoryAdapter implements BackendAdapter {
     return true;
   }
 
-  recordExposure(exposure: Exposure): void {
-    this.exposures.push(exposure);
-  }
+  /** @deprecated Does nothing. */
+  recordExposure(_exposure: Exposure): void {}
 
+  /** @deprecated Always empty. */
   getExposures(): readonly Exposure[] {
-    return this.exposures;
+    return [];
   }
 
-  recordSignal(signal: Signal): void {
-    this.signals.push(signal);
-  }
+  /** @deprecated Does nothing. */
+  recordSignal(_signal: Signal): void {}
 
+  /** @deprecated Always empty. */
   getSignals(): readonly Signal[] {
-    return this.signals;
+    return [];
   }
 
   async flush(): Promise<void> {
-    // no-op: exposures stay queryable for tests
+    // nothing is buffered
   }
 
   async shutdown(): Promise<void> {
@@ -180,7 +178,7 @@ export class InMemoryAdapter implements BackendAdapter {
       remoteEvaluation: false,
       localEvaluation: true,
       localOnly: true,
-      exposureEmission: true,
+      exposureEmission: false,
       sideEffectFreeReads: true,
       groupAnalytics: true,
     };

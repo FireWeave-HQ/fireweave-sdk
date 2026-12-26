@@ -3,7 +3,7 @@
 Two Fireweave-provided tools mean your tests never need a backend account or network:
 
 1. **`InMemoryAdapter`** — a deterministic, fixture-driven `BackendAdapter` in every SDK except web. Assert on real evaluation behavior with zero I/O.
-2. **The protocol test server** (`test-server/`) — a zero-dependency Node HTTP stub with scriptable fault modes. It serves the Fireweave-native routes (`/v1/control-points/evaluate`, `/v1/capture`) for exercising `FireweaveRemoteAdapter`'s HTTP path, plus legacy vendor routes.
+2. **The protocol test server** (`test-server/`) — a zero-dependency Node HTTP stub with scriptable fault modes. It serves the Fireweave-native routes (`/v1/control-points/evaluate`, `/v1/control-points/stream`) for exercising `FireweaveRemoteAdapter`'s HTTP path, plus legacy vendor routes.
 
 Both are test infrastructure; the evaluation semantics they exercise are the same canonical semantics as production.
 
@@ -15,7 +15,7 @@ All languages accept the same conceptual definition — `type`, `enabled`, `valu
 
 ### Node
 
-Node fault injection (typed faults without HTTP): `new InMemoryAdapter({ fault: { kind: 'Timeout' } })` makes every resolve fail with that error kind; `initError: 'Configuration'` makes `initialize()` fail (runtime → FATAL); `initGate` holds initialization open for cold-start tests. `setFlags()` / `setFault()` mutate live. Recorded exposures are available on the adapter for assertions.
+Node fault injection (typed faults without HTTP): `new InMemoryAdapter({ fault: { kind: 'Timeout' } })` makes every resolve fail with that error kind; `initError: 'Configuration'` makes `initialize()` fail (runtime → FATAL); `initGate` holds initialization open for cold-start tests. `setFlags()` / `setFault()` mutate live.
 
 ### Python
 
@@ -54,7 +54,7 @@ node test-server/implementation/server.mjs            # http://127.0.0.1:3901
 node test-server/implementation/server.mjs --port 4000
 ```
 
-Fireweave-native endpoints (what `FireweaveRemoteAdapter` speaks): `POST /v1/control-points/evaluate`, `POST /v1/capture`, `GET /health`. Auth is `Authorization: Bearer <FW_PROJECT_API_KEY>`.
+Fireweave-native endpoints (what `FireweaveRemoteAdapter` speaks): `POST /v1/control-points/evaluate`, `POST /v1/control-points/stream`, `GET /health`. Auth is `Authorization: Bearer <FW_PROJECT_API_KEY>`.
 
 Legacy vendor endpoints: `POST /flags?v=2`, `GET /flags/definitions?token=…`, `POST /batch/`.
 
@@ -64,11 +64,11 @@ Control plane for tests:
 
 | Call | Effect |
 | --- | --- |
-| `POST /_test/fault` `{"mode":"500","ttlRequests":1,"applyTo":"evaluate"}` | Inject a fault: `delay`, `401`, `429`, `500`, `invalid_json`, `truncated`, `quota_limited`. `applyTo` selects the route: `evaluate` / `capture` for the Fireweave routes, `flags` / `definitions` / `batch` for the legacy ones, or `all` |
+| `POST /_test/fault` `{"mode":"500","ttlRequests":1,"applyTo":"evaluate"}` | Inject a fault: `delay`, `401`, `429`, `500`, `invalid_json`, `truncated`, `quota_limited`. `applyTo` selects the route: `evaluate` for the Fireweave route, `flags` / `definitions` / `batch` for the legacy ones, or `all` |
 | `POST /_test/flags` | Replace the `/flags?v=2` success body |
 | `POST /_test/definitions` | Replace the definitions body (bump `version` to simulate config change) |
 | `POST /_test/reset` | Restore fixture defaults, clear faults/events |
-| `GET /_test/events` | Captured events in insert order: `{ events }` from the legacy batch route, `{ fwEvents }` from `POST /v1/capture` |
+| `GET /_test/events` | Captured events of the legacy batch route in insert order: `{ events }` |
 | `GET /_test/requests` | Request log — which routes the adapter actually called |
 
 Point an adapter at it (works in every language — it is just a host):

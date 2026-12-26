@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { FireweaveRemoteAdapter, FireweaveError } from '@fireweaveai/server-sdk';
+import { FireweaveRemoteAdapter, FireweaveError, FireweaveRuntime } from '@fireweaveai/server-sdk';
 
 type FetchCall = { url: string; init?: { method?: string; headers?: Record<string, string>; body?: string } };
 
@@ -96,40 +96,23 @@ describe('FireweaveRemoteAdapter', () => {
     await adapter.shutdown();
   });
 
-  it('buffers exposures and flushes to /v1/capture', async () => {
+  it('exposures and signals are deprecated: nothing is kept and nothing is sent', async () => {
     const calls: FetchCall[] = [];
-    const fetch = mockFetch((url) => {
-      if (url.includes('/v1/capture')) {
-        return { status: 200, body: { ok: true, accepted: 1 } };
-      }
-      return {
-        status: 200,
-        body: { decisions: [{ controlPointKey: 'f', value: true, reason: 'STATIC', found: true }] },
-      };
-    }, calls);
-
+    const decisions = [{ controlPointKey: 'f', value: true, reason: 'STATIC', found: true }];
     const adapter = new FireweaveRemoteAdapter({
       apiUrl: 'http://127.0.0.1:3901',
       apiKey: 'project-api-key_test',
-      fetch,
+      fetch: mockFetch(() => ({ status: 200, body: { decisions } }), calls),
     });
-    await adapter.initialize();
-    adapter.recordExposure({
-      targetingKey: 'user-1',
-      controlPointKey: 'checkout-v2',
-      value: true,
-      variant: 'on',
-    });
+    const runtime = new FireweaveRuntime(adapter);
+    await runtime.initialize();
+    const decision = await runtime.evaluate('f', 'boolean', false, { targetingKey: 'user-1' }, { sendExposure: true });
+    assert.equal(decision.value, true);
+    adapter.recordExposure({ targetingKey: 'user-1', controlPointKey: 'f', value: true });
+    adapter.recordSignal({ kind: 'error', name: 'checkout' });
     await adapter.flush();
-    const capture = calls.find((c) => c.url.includes('/v1/capture'));
-    assert.ok(capture);
-    const body = JSON.parse(capture?.init?.body ?? '{}') as {
-      events: Array<{ type: string; controlPointKey: string }>;
-    };
-    assert.equal(body.events.length, 1);
-    assert.equal(body.events[0]?.type, 'exposure');
-    assert.equal(body.events[0]?.controlPointKey, 'checkout-v2');
-    await adapter.shutdown();
+    await runtime.shutdown();
+    assert.deepEqual(calls.map((c) => new URL(c.url).pathname), ['/v1/control-points/evaluate']);
   });
 
   it('rejects non-loopback http apiUrl', async () => {

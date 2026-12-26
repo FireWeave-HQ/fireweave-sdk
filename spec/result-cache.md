@@ -34,7 +34,9 @@ An app that updates from 3.1 and changes no code gets the following.
 - **[RC-4]** There is no new error kind: the 15 kinds of `errors.schema.json` stay. When the last known
   result is too old, the read gives the default with the reason `ERROR` and the kind of the call that
   failed. The message says that the last known result was too old.
-- **[RC-5]** The option `sendExposure` (Node, web) does not change.
+- **[RC-5]** fw-server has no `POST /v1/capture` any more, so no SDK calls it. The option `sendExposure`
+  (Node, web) and each public name about exposures or signals stay in the types, are deprecated, and do
+  nothing: nothing is kept, sent or refused.
 - **[RC-6]** The Go module path stays `/v3`.
 - **[RC-7]** Dart and Swift accept each `refreshInterval` that 3.1 accepts. The limits of section 2 do
   not apply to them, and zero or less is still no timer.

@@ -67,13 +67,7 @@ export const DEFAULT_SHUTDOWN_TIMEOUT_MS = 10000;
 export interface EvaluateOptions {
   /** Attach flag payload as fireweave.payload metadata (sorted-key JSON string). */
   includePayload?: boolean;
-  /**
-   * When true, emit a Fireweave-owned exposure for a successful evaluation
-   * (H-4 / ADR-0001 §23 errata / ruling 20). Default `false` — phase-one
-   * evaluate is side-effect-free. Vendor `$feature_flag_called` stays
-   * suppressed on the local snapshot path (RB-2); Fireweave owns emission
-   * and dedup when opted in.
-   */
+  /** @deprecated Does nothing: fw-server has no route for exposures any more. */
   sendExposure?: boolean;
   signal?: AbortSignal;
 }
@@ -110,8 +104,6 @@ export class FireweaveRuntime {
   private clientContext: ContextInput | undefined;
   private initPromise: Promise<void> | undefined;
   private readonly stateListeners = new Set<(state: LifecycleState) => void>();
-  /** Dedup window for evaluate/OF-path exposures (cleared on flush / shutdown). */
-  private readonly evaluateExposureSeen = new Set<string>();
 
   constructor(adapter: BackendAdapter, config: FireweaveRuntimeConfig = {}) {
     this.adapter = adapter;
@@ -127,10 +119,8 @@ export class FireweaveRuntime {
     };
   }
 
-  /** Clear evaluate-path exposure dedup (M-2 / clear-on-flush lifecycle). */
-  clearEvaluateExposureDedup(): void {
-    this.evaluateExposureSeen.clear();
-  }
+  /** @deprecated Does nothing: the SDK records no exposures. */
+  clearEvaluateExposureDedup(): void {}
 
   getState(): LifecycleState {
     return this.state;
@@ -218,7 +208,6 @@ export class FireweaveRuntime {
     try {
       await Promise.race([close, deadline]);
     } finally {
-      this.evaluateExposureSeen.clear();
       if (timer !== undefined) clearTimeout(timer);
       this.setState('SHUTDOWN');
     }
@@ -332,16 +321,6 @@ export class FireweaveRuntime {
     const decision: Decision = { controlPointKey, value, reason, metadata };
     if (resolution.variant !== undefined) decision.variant = resolution.variant;
 
-    // H-4 / ruling 20: evaluate is side-effect-free by default; opt in via sendExposure: true.
-    if (options.sendExposure === true) {
-      this.emitEvaluateExposure({
-        targetingKey: context.targetingKey ?? '',
-        controlPointKey,
-        value,
-        ...(resolution.variant !== undefined ? { variant: resolution.variant } : {}),
-      });
-    }
-
     return decision;
   }
 
@@ -368,25 +347,6 @@ export class FireweaveRuntime {
       return { ok: false, error: new FireweaveError('UnsupportedCapability') };
     }
     return this.adapter.registerTarget(targetingKey, options);
-  }
-
-  private emitEvaluateExposure(exposure: {
-    targetingKey: string;
-    controlPointKey: string;
-    value: JsonValue;
-    variant?: string;
-  }): void {
-    if (exposure.targetingKey.length === 0) return;
-    if (this.adapter.recordExposure === undefined) return;
-    const key = `${exposure.targetingKey}\u0000${exposure.controlPointKey}\u0000${exposure.variant ?? ''}\u0000${stableStringify(exposure.value ?? null)}`;
-    if (this.evaluateExposureSeen.has(key)) return;
-    this.evaluateExposureSeen.add(key);
-    this.adapter.recordExposure({
-      targetingKey: exposure.targetingKey,
-      controlPointKey: exposure.controlPointKey,
-      value: exposure.value,
-      ...(exposure.variant !== undefined ? { variant: exposure.variant } : {}),
-    });
   }
 
   private lifecycleError(): FireweaveError | undefined {

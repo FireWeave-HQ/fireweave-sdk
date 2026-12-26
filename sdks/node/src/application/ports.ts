@@ -65,6 +65,7 @@ export interface AdapterRuntimeFeatures {
   remoteEvaluation?: boolean;
   localEvaluation?: boolean;
   localOnly?: boolean;
+  /** @deprecated No adapter of the SDK records exposures. */
   exposureEmission?: boolean;
   sideEffectFreeReads?: boolean;
   groupAnalytics?: boolean;
@@ -90,11 +91,11 @@ export interface BackendAdapter {
     targetingKey: string,
     options?: RegisterTargetOptions,
   ): Promise<RegisterTargetResult>;
-  /** Record an exposure event (optional capability). */
+  /** @deprecated The SDK does not call it any more. */
   recordExposure?(exposure: Exposure): void;
-  /** Deliver a telemetry signal to the backend sink (optional capability, ruling 17). */
+  /** @deprecated The SDK does not call it any more. */
   recordSignal?(signal: Signal): void;
-  /** Flush buffered telemetry/exposures. */
+  /** Called once, before `shutdown`, for an adapter that buffers. */
   flush?(): Promise<void>;
   /** Release resources; must be idempotent. */
   shutdown(): Promise<void>;

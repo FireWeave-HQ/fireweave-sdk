@@ -33,6 +33,8 @@ Option 2, chosen by the owner on 2026-12-26. The rules are in
 - One change without an option: a failed call gives the last known result (`STALE`) for 24 hours. This is
   the permanent decision of the platform's ADR-051, and it only acts when a call fails.
 - No new error kind. A new case would break an exhaustive `match` in Rust and a `switch` in Swift.
+- `POST /v1/capture` is removed from fw-server (owner, 2026-12-26). The SDKs stop calling it. Their public
+  names for exposures and signals stay, deprecated and without effect, until a major version.
 - The 65 shared fixtures do not change. The new suite is `contracts/cache/`, outside the 65.
 
 ## Consequences

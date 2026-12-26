@@ -57,7 +57,10 @@ export type LifecycleState =
 
 export type SignalKind = 'health' | 'error' | 'metric' | 'outcome';
 
-/** Canonical signal envelope (spec/signal.schema.json). */
+/**
+ * Canonical signal envelope (spec/signal.schema.json).
+ * @deprecated The SDK sends no signals.
+ */
 export interface Signal {
   kind: SignalKind;
   name: string;
@@ -98,7 +101,10 @@ export interface ReleaseState {
   reason?: string;
 }
 
-/** Exposure event (extensions fixtures shape). */
+/**
+ * Exposure event (extensions fixtures shape).
+ * @deprecated The SDK records no exposures.
+ */
 export interface Exposure {
   targetingKey: string;
   controlPointKey: string;

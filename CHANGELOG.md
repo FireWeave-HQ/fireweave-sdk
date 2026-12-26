@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Deprecated — exposures and signals: no SDK sends them any more
+
+- fw-server removes `POST /v1/capture`. `sendExposure` (Node, web), `recordExposure`, `recordSignal` and the types `Exposure` and `Signal` stay, so no build breaks, but they do nothing: nothing is kept, sent or refused. They go away in the next major version.
+
 ### Added — CommonJS twins: `@fireweaveai/server-sdk-cjs` and `@fireweaveai/web-sdk-cjs` ([ADR-0014](docs/adr/0014-commonjs-twin-packages.md))
 
 - Each ES module package now has a CommonJS twin, built from the same source at the same version, with the same import paths. The ES module packages do not change.

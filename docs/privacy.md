@@ -16,9 +16,9 @@ Sent in remote mode — on each evaluation, or per context in the SDKs that pref
 
 **The SDK never invents attributes.** If you put PII (email, phone) into the context, it is forwarded and becomes targetable. That is the targeting feature working as designed. The canonical spec marks this explicitly (`spec/evaluation-context.schema.json` → `piiAndRedaction.contextMayContainPii: true`). If you must target on sensitive fields, prefer derived attributes (e.g. `email_domain` as used in `contracts/context/ctx-person-and-groups.json`) over raw values.
 
-### 1.2 Exposure events (Node, opt-in)
+### 1.2 Exposure events
 
-Evaluation is side-effect-free by default. On Node, passing `sendExposure: true` to `controlPoints.evaluate(...)` records a deduplicated exposure, batched to `POST /v1/capture`. An exposure contains the targeting key, control-point key, value and variant — no context attributes.
+None. A read sends only the evaluate request. `sendExposure` is deprecated and does nothing.
 
 ## 2. PII policy
 
@@ -34,7 +34,7 @@ The `targetingKey` you pass is forwarded verbatim and never rewritten: as `targe
 
 Be clear-eyed about what this means:
 
-- If you pass a stable pseudonymous ID (e.g. `user_01HZX…`), whatever stores it can correlate **every control-point evaluation and exposure for that ID over time**, and can join it with any other events your product sends under the same identifier — including ones that carry real identity (email on signup, etc.). An "anonymous" targeting key is only as anonymous as its weakest join. Routing through fw-server does not change this: it moves *where* the correlation happens, not *whether* it can.
+- If you pass a stable pseudonymous ID (e.g. `user_01HZX…`), whatever stores it can correlate **every control-point evaluation for that ID over time**, and can join it with any other events your product sends under the same identifier — including ones that carry real identity (email on signup, etc.). An "anonymous" targeting key is only as anonymous as its weakest join. Routing through fw-server does not change this: it moves *where* the correlation happens, not *whether* it can.
 - The contract fixture `ctx-stable-anonymous-identity.json` requires anonymous identities to be *stable* — that is a product requirement (consistent bucketing), and it is inherently in tension with unlinkability. Stability **is** linkability.
 - Attributes sent for targeting attach to that identifier's profile in whatever backend stores it. Sending `email: alice@example.com` as a targeting attribute de-anonymizes the ID for anyone with access to that project.
 - The SDK does not hash, salt, or rotate targeting keys, and does not implement any backend's profile opt-outs on your behalf. If you need unlinkable evaluation, derive the targeting key yourself (e.g. HMAC of the user ID with a key you never send) and pass only coarse, non-identifying attributes.
@@ -56,7 +56,7 @@ caller context ──▶ merge (global→client→invocation) ──▶ bounds+r
                                                             │
                                              host-allowlist-validated endpoint, TLS default-on
                                                             ▼
-                        Node:  fw-server /v1/control-points/evaluate · /v1/capture · /v1/targets/register
+                        Node:  fw-server /v1/control-points/evaluate · /v1/targets/register
 ```
 
 - Egress hosts are allowlist-checked at initialization; the allowlist is **on by default** in every language. Node's `DEFAULT_ALLOWED_HOSTS` names Fireweave's own hosts plus loopback — no vendor hostname appears in the published build at all ([ADR-0006](adr/0006-node-drops-direct-posthog-adapter.md)). The SSRF fixture (`sec-endpoint-ssrf-allowlist`) pins the allowlist *shape*, supplying its own hosts explicitly.

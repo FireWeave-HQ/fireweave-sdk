@@ -9,7 +9,6 @@
  *
  * Fireweave remote protocol (ADR-0005 / FireweaveRemoteAdapter):
  *   POST /v1/control-points/evaluate  — vendor-neutral evaluate (Bearer FW key)
- *   POST /v1/capture         — exposures/signals/events batch (Bearer FW key)
  *   POST /v1/control-points/stream    — server-sent events with changed keys (Bearer FW key)
  *
  *   GET  /health                           — {"ok":true}
@@ -22,7 +21,7 @@
  *   GET  /_test/events       captured batch events (insert order)
  *
  * Fault modes: delay | 401 | 429 | 500 | invalid_json | truncated | quota_limited
- * applyTo: flags | definitions | batch | evaluate | capture | all (default flags)
+ * applyTo: flags | definitions | batch | evaluate | all (default flags)
  */
 import { createServer } from 'node:http';
 import { readFileSync } from 'node:fs';
@@ -73,7 +72,6 @@ export async function startTestServer(options = {}) {
     flagsBody: FIXTURES.flagsSuccess(),
     definitionsBody: FIXTURES.definitions(),
     events: [],
-    fwEvents: [],
     requestLog: [],
     streamRefusal: null, // {status, error}: an old fw-server is {404, 'NOT_FOUND'}
     streams: new Set(),
@@ -314,26 +312,6 @@ export async function startTestServer(options = {}) {
     return sendJson(res, 200, flagsToDecisions(state.flagsBody, body.controlPointKeys));
   };
 
-  const handleFwCapture = async (req, res) => {
-    const bodyText = await readBody(req);
-    state.requestLog.push({ path: '/v1/capture' });
-    if (await applyFault('capture', res, () => ({ ok: true, accepted: 0 }))) return undefined;
-    const key = extractBearer(req);
-    if (!key) return sendJson(res, 401, { ok: false, error: 'UNAUTHORIZED' });
-    if (expectedFwKey !== undefined && key !== expectedFwKey) {
-      return sendJson(res, 401, { ok: false, error: 'UNAUTHORIZED' });
-    }
-    let body = {};
-    try {
-      body = JSON.parse(bodyText);
-    } catch {
-      return sendJson(res, 400, { ok: false, error: 'INVALID_BODY' });
-    }
-    const events = Array.isArray(body.events) ? body.events : [];
-    for (const event of events) state.fwEvents.push(event);
-    return sendJson(res, 200, { ok: true, accepted: events.length });
-  };
-
   const endStreams = () => {
     for (const stream of state.streams) stream.end();
   };
@@ -359,7 +337,7 @@ export async function startTestServer(options = {}) {
 
   const handleAdmin = async (req, res, url) => {
     if (req.method === 'GET' && url.pathname === '/_test/events') {
-      return sendJson(res, 200, { events: state.events, fwEvents: state.fwEvents });
+      return sendJson(res, 200, { events: state.events });
     }
     if (req.method === 'GET' && url.pathname === '/_test/requests') {
       return sendJson(res, 200, { requests: state.requestLog });
@@ -397,7 +375,6 @@ export async function startTestServer(options = {}) {
         state.flagsBody = FIXTURES.flagsSuccess();
         state.definitionsBody = FIXTURES.definitions();
         state.events = [];
-        state.fwEvents = [];
         state.requestLog = [];
         return sendJson(res, 200, { ok: true });
       default:
@@ -413,7 +390,6 @@ export async function startTestServer(options = {}) {
       if (path.startsWith('/_test')) return handleAdmin(req, res, url);
       if (req.method === 'POST' && path === '/v1/control-points/evaluate') return handleFwEvaluate(req, res);
       if (req.method === 'POST' && path === '/v1/control-points/stream') return handleFwStream(req, res);
-      if (req.method === 'POST' && path === '/v1/capture') return handleFwCapture(req, res);
       if (req.method === 'POST' && path === '/flags') return handleFlags(req, res);
       if (req.method === 'GET' && path === '/flags/definitions') return handleDefinitions(req, res, url);
       if (req.method === 'POST' && path === '/batch') return handleBatch(req, res);

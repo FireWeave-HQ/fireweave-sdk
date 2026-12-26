@@ -29,7 +29,6 @@ Full contract: [spec/remote-protocol.md](../spec/remote-protocol.md). Auth is `A
 | Method | Path | Purpose |
 | --- | --- | --- |
 | `POST` | `/v1/control-points/evaluate` | evaluate control points for one targeting key |
-| `POST` | `/v1/capture` | batched exposures / signals / events |
 | `POST` | `/v1/targets/register` | durable targeting properties for a user or device |
 
 ### Two identity paths
@@ -65,7 +64,7 @@ Evaluation never throws — every one of these surfaces as an `ERROR` decision c
 ```bash
 node test-server/implementation/server.mjs
 # listens on http://127.0.0.1:3901
-# serves /v1/control-points/evaluate, /v1/capture
+# serves /v1/control-points/evaluate
 ```
 
 ```bash
