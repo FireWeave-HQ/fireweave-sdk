@@ -3,7 +3,6 @@
  *
  * Speaks only the vendor-neutral Fireweave remote protocol to fw-server:
  *   POST /v1/control-points/evaluate    (batch — one call per context, not per key)
- *   POST /v1/capture
  *   POST /v1/targets/register
  *
  * Auth: `Authorization: Bearer <project key>`. Never a vendor key: the
@@ -31,7 +30,6 @@ import type {
 import type { CanonicalContext, DecisionReason, Exposure, JsonValue, Signal } from '../../domain/types.js';
 
 const EVALUATE_PATH = '/v1/control-points/evaluate';
-const CAPTURE_PATH = '/v1/capture';
 const REGISTER_TARGET_PATH = '/v1/targets/register';
 
 const DEFAULT_REQUEST_TIMEOUT_MS = 3_000;
@@ -66,20 +64,6 @@ interface EvaluateResponse {
   quotaLimited?: boolean;
 }
 
-interface CaptureEvent {
-  type: 'exposure' | 'signal' | 'event';
-  targetingKey: string;
-  name?: string;
-  controlPointKey?: string;
-  value?: JsonValue;
-  variant?: string | null;
-  timestamp?: string;
-  rolloutId?: string;
-  changeId?: string;
-  stampId?: string;
-  properties?: Record<string, JsonValue>;
-}
-
 const ALLOWED_REASONS: ReadonlySet<string> = new Set([
   'STATIC',
   'DEFAULT',
@@ -97,10 +81,9 @@ function toReason(reason: string): DecisionReason | undefined {
 }
 
 function mapHttpStatus(status: number): FireweaveError {
-  if (status === 401) return new FireweaveError('Authentication');
-  if (status === 403) return new FireweaveError('Authorization');
-  if (status === 429) return new FireweaveError('RateLimited');
-  return new FireweaveError('BackendUnavailable');
+  const kind =
+    status === 401 ? 'Authentication' : status === 403 ? 'Authorization' : status === 429 ? 'RateLimited' : 'BackendUnavailable';
+  return new FireweaveError(kind, { cause: { status } });
 }
 
 export class FireweaveRemoteWebAdapter implements WebBackendAdapter {
@@ -111,7 +94,6 @@ export class FireweaveRemoteWebAdapter implements WebBackendAdapter {
   private readonly allowedHosts: readonly string[] | undefined;
   private readonly requestTimeoutMs: number;
   private readonly fetchImpl: FireweaveFetchLike;
-  private readonly pending: CaptureEvent[] = [];
   private ready = false;
   private closed = false;
 
@@ -158,17 +140,17 @@ export class FireweaveRemoteWebAdapter implements WebBackendAdapter {
       body['controlPointKeys'] = options.controlPointKeys;
     }
 
-    const response = await this.requestJson<EvaluateResponse>(
+    const { decisions, quotaLimited } = await this.requestJson<EvaluateResponse>(
       EVALUATE_PATH,
       body,
       options?.signal
     );
 
     const out = new Map<string, AdapterResolution>();
-    for (const item of response.decisions ?? []) {
-      out.set(item.controlPointKey, this.toResolution(item, response.quotaLimited === true));
+    for (const item of decisions ?? []) {
+      out.set(item.controlPointKey, this.toResolution(item, quotaLimited === true));
     }
-    return out;
+    return Object.assign(out, { incomplete: decisions == null || quotaLimited === true });
   }
 
   async registerTarget(
@@ -202,94 +184,16 @@ export class FireweaveRemoteWebAdapter implements WebBackendAdapter {
     return { ok: false, ...(lastError !== undefined ? { error: lastError } : {}) };
   }
 
-  recordExposure(exposure: Exposure): void {
-    if (this.closed || !this.ready) return;
-    const event: CaptureEvent = {
-      type: 'exposure',
-      targetingKey: exposure.targetingKey,
-      controlPointKey: exposure.controlPointKey,
-      value: exposure.value,
-    };
-    if (exposure.variant !== undefined) event.variant = exposure.variant;
-    if (exposure.rolloutId !== undefined) event.rolloutId = exposure.rolloutId;
-    if (exposure.changeId !== undefined) event.changeId = exposure.changeId;
-    if (exposure.stampId !== undefined) event.stampId = exposure.stampId;
-    this.pending.push(event);
-  }
+  /** @deprecated Does nothing: fw-server has no route for exposures any more. */
+  recordExposure(_exposure: Exposure): void {}
 
-  recordSignal(signal: Signal): void {
-    if (this.closed || !this.ready) return;
-    const event: CaptureEvent = {
-      type: 'signal',
-      targetingKey: signal.targetingKey ?? signal.rolloutId ?? 'fireweave-web-sdk',
-      name: signal.name,
-      properties: {
-        kind: signal.kind,
-        ...(signal.status !== undefined ? { status: signal.status } : {}),
-        ...(signal.errorKind !== undefined ? { errorKind: signal.errorKind } : {}),
-        ...(signal.message !== undefined ? { message: signal.message } : {}),
-        ...(signal.value !== undefined ? { value: signal.value } : {}),
-      },
-    };
-    if (signal.controlPointKey !== undefined) event.controlPointKey = signal.controlPointKey;
-    if (signal.variant !== undefined) event.variant = signal.variant;
-    if (signal.rolloutId !== undefined) event.rolloutId = signal.rolloutId;
-    if (signal.timestamp !== undefined) event.timestamp = signal.timestamp;
-    this.pending.push(event);
-  }
+  /** @deprecated Does nothing: fw-server has no route for signals any more. */
+  recordSignal(_signal: Signal): void {}
 
-  /**
-   * `beacon: true` is the unload path. It must not await anything the browser
-   * will cancel, so it uses `sendBeacon` when available and a `keepalive`
-   * fetch otherwise, and it never re-queues on failure — there is no later.
-   */
-  async flush(options: { beacon?: boolean } = {}): Promise<void> {
-    if (this.closed || this.pending.length === 0) return;
-    const batch = this.pending.splice(0, this.pending.length);
-    const payload = JSON.stringify({ events: batch });
-
-    if (options.beacon === true) {
-      this.sendBeaconOrKeepalive(payload);
-      return;
-    }
-
-    try {
-      await this.requestJson(CAPTURE_PATH, { events: batch });
-    } catch {
-      // Never throw out of flush; re-queue so a later flush can retry.
-      this.pending.unshift(...batch);
-    }
-  }
-
-  private sendBeaconOrKeepalive(payload: string): void {
-    const url = `${this.apiUrl}${CAPTURE_PATH}`;
-    const nav = globalThis.navigator as Navigator | undefined;
-    // sendBeacon cannot set an Authorization header, so it is only usable where
-    // the server accepts the key another way. Prefer keepalive fetch, which
-    // can, and fall back to a beacon only if fetch is unavailable.
-    try {
-      void this.fetchImpl(url, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json', authorization: `Bearer ${this.apiKey}` },
-        body: payload,
-        keepalive: true,
-      }).catch(() => undefined);
-      return;
-    } catch {
-      // fall through to beacon
-    }
-    if (typeof nav?.sendBeacon === 'function') {
-      try {
-        nav.sendBeacon(url, new Blob([payload], { type: 'application/json' }));
-      } catch {
-        // Unload-time delivery is best-effort by definition.
-      }
-    }
-  }
+  /** @deprecated Does nothing: there is nothing to send. */
+  async flush(_options: { beacon?: boolean } = {}): Promise<void> {}
 
   async shutdown(): Promise<void> {
-    if (this.closed) return;
-    await this.flush();
     this.closed = true;
     this.ready = false;
   }
@@ -300,7 +204,7 @@ export class FireweaveRemoteWebAdapter implements WebBackendAdapter {
       // Structural, not configurable — the browser never evaluates locally.
       localEvaluation: false,
       localOnly: false,
-      exposureEmission: true,
+      exposureEmission: false,
       sideEffectFreeReads: true,
       groupAnalytics: true,
     };
@@ -354,7 +258,7 @@ export class FireweaveRemoteWebAdapter implements WebBackendAdapter {
         const aborted = err instanceof Error && err.name === 'AbortError';
         throw aborted ? new FireweaveError('Timeout') : new FireweaveError('Network');
       }
-      if (response.status >= 400) throw mapHttpStatus(response.status);
+      if (response.status < 200 || response.status > 299) throw mapHttpStatus(response.status);
       try {
         return (await response.json()) as T;
       } catch {

@@ -52,12 +52,11 @@ function lifecycleGate(runtime: FireweaveWebRuntime): FireweaveError | undefined
  *
  * Node's `EvaluateOptions` carries `signal` (abort an in-flight network
  * call), `includePayload` (attach raw flag payload metadata), and
- * `sendExposure` (opt into exposure emission for this one call). None of
+ * `sendExposure` (deprecated). None of
  * those map cleanly onto web's contract: `evaluate` here is a SYNCHRONOUS
  * read of an already-prefetched cache (ADR-0009), so there is no in-flight
- * I/O to abort at read time, and exposure emission is a constructor-level
- * opt-in (`FireweaveWebRuntimeConfig.sendExposure`) rather than a per-call
- * one. The parameter exists so this method's ARITY matches the descriptor
+ * I/O to abort at read time, and `sendExposure` is deprecated and does nothing
+ * in each SDK. The parameter exists so this method's ARITY matches the descriptor
  * every language is pinned to, not because it does anything yet.
  */
 export interface EvaluateOptions {}
