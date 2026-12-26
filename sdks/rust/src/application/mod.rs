@@ -5,4 +5,5 @@
 pub mod client;
 pub mod mode;
 pub mod ports;
+pub(crate) mod result_cache;
 pub mod runtime;

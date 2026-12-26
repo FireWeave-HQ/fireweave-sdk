@@ -22,7 +22,7 @@ use std::collections::HashMap;
 use std::sync::{Mutex, RwLock};
 
 use crate::application::ports::{
-    BackendAdapter, FlagResolution, RegisterTargetOptions, RegisterTargetResult,
+    BackendAdapter, FlagResolution, RegisterTargetOptions, RegisterTargetResult, TargetResults,
 };
 use crate::domain::context::EvaluationContext;
 use crate::domain::errors::FireweaveError;
@@ -118,6 +118,15 @@ impl BackendAdapter for FireweaveLocalAdapter {
                 ..Default::default()
             }),
         }
+    }
+
+    fn resolve_all(&self, context: &EvaluationContext) -> Result<TargetResults, FireweaveError> {
+        let results = self
+            .dev_flags
+            .keys()
+            .map(|key| (key.clone(), self.resolve(key, context)))
+            .collect();
+        Ok(TargetResults::new(results, Ok(FlagResolution::miss())))
     }
 
     /// Records the target in-process and traces it, rather than reporting

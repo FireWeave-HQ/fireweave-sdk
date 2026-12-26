@@ -17,6 +17,8 @@
 //! guards only the lifecycle state machine and the context layers, mirroring
 //! python's single `threading.RLock`).
 
+use std::collections::HashMap;
+
 use crate::domain::context::EvaluationContext;
 use crate::domain::errors::{ErrorKind, FireweaveError};
 use crate::domain::target::TargetKind;
@@ -159,6 +161,31 @@ impl FlagResolution {
     }
 }
 
+/// The results of all control points of one target
+/// ([`BackendAdapter::resolve_all`]). Each one is what
+/// [`BackendAdapter::resolve`] gives for that control point.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct TargetResults {
+    pub results: HashMap<String, Result<FlagResolution, FireweaveError>>,
+    /// What a control point that is not in `results` gives.
+    pub miss: Result<FlagResolution, FireweaveError>,
+}
+
+impl TargetResults {
+    pub fn new(
+        results: HashMap<String, Result<FlagResolution, FireweaveError>>,
+        miss: Result<FlagResolution, FireweaveError>,
+    ) -> Self {
+        TargetResults { results, miss }
+    }
+
+    /// No results: each control point gives `error`.
+    pub(crate) fn failed(error: FireweaveError) -> Self {
+        TargetResults::new(HashMap::new(), Err(error))
+    }
+}
+
 /// Type-erased self-reference, blanket-implemented for every `'static`
 /// type. Lets a caller holding only `&dyn BackendAdapter` (e.g. via
 /// [`crate::application::runtime::FireweaveRuntime::adapter`]) downcast
@@ -222,6 +249,14 @@ pub trait BackendAdapter: Send + Sync + AsAny {
         control_point_key: &str,
         context: &EvaluationContext,
     ) -> Result<FlagResolution, FireweaveError>;
+
+    /// Resolve all control points of one target, for `for_target`. Adapters
+    /// without the capability degrade with `UnsupportedCapability` (this
+    /// default).
+    fn resolve_all(&self, context: &EvaluationContext) -> Result<TargetResults, FireweaveError> {
+        let _ = context;
+        Err(FireweaveError::new(ErrorKind::UnsupportedCapability))
+    }
 
     /// Deterministically release resources within `timeout_ms`.
     /// Idempotent; must never panic.

@@ -12,8 +12,9 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use crate::application::ports::{
-    BackendAdapter, FlagResolution, RegisterTargetOptions, RegisterTargetResult,
+    BackendAdapter, FlagResolution, RegisterTargetOptions, RegisterTargetResult, TargetResults,
 };
+use crate::application::result_cache::{Answer, CallError, EvaluateCall, Failure};
 use crate::domain::context::EvaluationContext;
 use crate::domain::errors::{ErrorKind, FireweaveError};
 use crate::domain::types::JsonValue;
@@ -88,20 +89,19 @@ impl FireweaveRemoteAdapter {
         self.closed.load(Ordering::SeqCst)
     }
 
-    fn request(&self, path: &str, body: &JsonValue) -> Result<JsonValue, FireweaveError> {
+    fn request(&self, path: &str, body: &JsonValue) -> Result<JsonValue, CallError> {
         let agent = {
             let guard = self.agent.lock().expect("agent lock poisoned");
             guard.clone()
         };
-        let agent = agent.ok_or_else(|| FireweaveError::new(ErrorKind::NotReady))?;
+        let agent = agent.ok_or_else(|| no_call(ErrorKind::NotReady))?;
         let url = format!(
             "{}{}",
             self.api_url.lock().expect("api_url lock poisoned"),
             path
         );
         let api_key = self.api_key.lock().expect("api_key lock poisoned").clone();
-        let payload =
-            serde_json::to_string(body).map_err(|_| FireweaveError::new(ErrorKind::Internal))?;
+        let payload = serde_json::to_string(body).map_err(|_| no_call(ErrorKind::Internal))?;
 
         let result = agent
             .post(&url)
@@ -110,30 +110,165 @@ impl FireweaveRemoteAdapter {
             .send(payload.as_str());
 
         match result {
-            Ok(mut response) => {
-                let text = response
-                    .body_mut()
-                    .read_to_string()
-                    .map_err(|_| FireweaveError::new(ErrorKind::MalformedResponse))?;
-                let parsed: JsonValue = serde_json::from_str(&text)
-                    .map_err(|_| FireweaveError::new(ErrorKind::MalformedResponse))?;
-                if parsed.is_object() {
-                    Ok(parsed)
-                } else {
-                    Err(FireweaveError::new(ErrorKind::MalformedResponse))
-                }
+            // A status came back, so from here on a time limit or a broken
+            // connection is a bad answer, not "no answer" (RC-15).
+            Ok(mut response) => response
+                .body_mut()
+                .read_to_string()
+                .ok()
+                .and_then(|text| serde_json::from_str(&text).ok())
+                .filter(JsonValue::is_object)
+                .ok_or_else(|| bad_answer(ErrorKind::MalformedResponse)),
+            Err(ureq::Error::StatusCode(status)) => Err(match status {
+                400 => CallError::new(
+                    Failure::BadTarget,
+                    FireweaveError::new(ErrorKind::BackendUnavailable),
+                ),
+                401 => CallError::new(
+                    Failure::Unauthorized,
+                    FireweaveError::new(ErrorKind::Authentication),
+                ),
+                403 => bad_answer(ErrorKind::Authorization),
+                429 => bad_answer(ErrorKind::RateLimited),
+                _ => bad_answer(ErrorKind::BackendUnavailable),
+            }),
+            // A 3xx that cannot be followed, or bytes that are no HTTP answer.
+            Err(
+                ureq::Error::RedirectFailed
+                | ureq::Error::TooManyRedirects
+                | ureq::Error::Protocol(_),
+            ) => Err(bad_answer(ErrorKind::Network)),
+            Err(error) => {
+                let kind = match error {
+                    ureq::Error::Timeout(_) => ErrorKind::Timeout,
+                    _ => ErrorKind::Network,
+                };
+                Err(CallError::new(Failure::NoAnswer, FireweaveError::new(kind)))
             }
-            Err(ureq::Error::StatusCode(401)) => {
-                Err(FireweaveError::new(ErrorKind::Authentication))
-            }
-            Err(ureq::Error::StatusCode(403)) => Err(FireweaveError::new(ErrorKind::Authorization)),
-            Err(ureq::Error::StatusCode(429)) => Err(FireweaveError::new(ErrorKind::RateLimited)),
-            Err(ureq::Error::StatusCode(_)) => {
-                Err(FireweaveError::new(ErrorKind::BackendUnavailable))
-            }
-            Err(ureq::Error::Timeout(_)) => Err(FireweaveError::new(ErrorKind::Timeout)),
-            Err(_) => Err(FireweaveError::new(ErrorKind::Network)),
         }
+    }
+}
+
+fn no_call(kind: ErrorKind) -> CallError {
+    CallError::new(Failure::NoCall, FireweaveError::new(kind))
+}
+
+fn bad_answer(kind: ErrorKind) -> CallError {
+    CallError::new(Failure::BadAnswer, FireweaveError::new(kind))
+}
+
+impl EvaluateCall for FireweaveRemoteAdapter {
+    /// Without a key fw-server answers all control points of the target.
+    fn evaluate(
+        &self,
+        control_point_key: Option<&str>,
+        context: &EvaluationContext,
+    ) -> Result<Answer, CallError> {
+        if self.closed.load(Ordering::SeqCst) {
+            return Err(no_call(ErrorKind::AlreadyClosed));
+        }
+        if !self.ready.load(Ordering::SeqCst) {
+            return Err(no_call(ErrorKind::NotReady));
+        }
+        let targeting_key = context.targeting_key.clone().unwrap_or_default();
+        if targeting_key.is_empty() {
+            return Err(CallError::new(
+                Failure::NoCall,
+                FireweaveError::targeting_key_missing(),
+            ));
+        }
+
+        let mut body = serde_json::Map::new();
+        body.insert("targetingKey".to_string(), JsonValue::String(targeting_key));
+        if let Some(key) = control_point_key {
+            body.insert("controlPointKeys".to_string(), vec![key].into());
+        }
+
+        let mut attributes = serde_json::Map::new();
+        let mut groups: Option<serde_json::Map<String, JsonValue>> = None;
+        let mut group_properties: Option<serde_json::Map<String, JsonValue>> = None;
+        for (k, v) in context.attributes.iter() {
+            if (k == "groups" || k == "fireweave.groups") && v.is_object() {
+                groups = v.as_object().cloned();
+                continue;
+            }
+            if (k == "groupProperties" || k == "fireweave.groupProperties") && v.is_object() {
+                group_properties = v.as_object().cloned();
+                continue;
+            }
+            if k.starts_with('$') || k.starts_with("fireweave.") {
+                continue;
+            }
+            attributes.insert(k.clone(), v.clone());
+        }
+        if !attributes.is_empty() {
+            body.insert("attributes".to_string(), JsonValue::Object(attributes));
+        }
+        if let Some(g) = groups {
+            body.insert("groups".to_string(), JsonValue::Object(g));
+        }
+        if let Some(gp) = group_properties {
+            body.insert("groupProperties".to_string(), JsonValue::Object(gp));
+        }
+
+        let data = self.request(EVALUATE_PATH, &JsonValue::Object(body))?;
+        let decisions = data.get("decisions").and_then(JsonValue::as_array);
+        Ok(Answer {
+            decisions: decisions.map(|items| items.iter().filter_map(to_decision).collect()),
+            quota_limited: data
+                .get("quotaLimited")
+                .and_then(JsonValue::as_bool)
+                .unwrap_or(false),
+        })
+    }
+}
+
+/// One item of `decisions`: its control point, and `None` when that is
+/// unknown to the backend.
+fn to_decision(item: &JsonValue) -> Option<(String, Option<FlagResolution>)> {
+    let key = item.get("controlPointKey").and_then(JsonValue::as_str)?;
+    let found = item.get("found").and_then(JsonValue::as_bool) != Some(false);
+    Some((key.to_string(), found.then(|| to_resolution(item))))
+}
+
+fn to_resolution(item: &JsonValue) -> FlagResolution {
+    let meta = item
+        .get("controlPointMetadata")
+        .and_then(JsonValue::as_object);
+    FlagResolution {
+        value: item.get("value").cloned().unwrap_or(JsonValue::Null),
+        variant: item
+            .get("variant")
+            .and_then(JsonValue::as_str)
+            .map(str::to_string),
+        enabled: item
+            .get("enabled")
+            .and_then(JsonValue::as_bool)
+            .unwrap_or(true),
+        matched: true,
+        version: meta
+            .and_then(|m| m.get("fireweave.controlPointVersion"))
+            .and_then(JsonValue::as_i64),
+        vendor_control_point_id: meta
+            .and_then(|m| m.get("fireweave.vendorControlPointId"))
+            .and_then(JsonValue::as_i64),
+        // vendor_control_point_id/reason_code above are passed straight through
+        // from the server's own controlPointMetadata, no client-side re-gate:
+        // fw-server already applies ruling 11 before this response is
+        // built, and spec/remote-evaluate.schema.json's decisionItem
+        // carries no separate conditionIndex field to re-check against
+        // (see application::ports::FlagResolution's doc comment).
+        reason_code: meta
+            .and_then(|m| m.get("fireweave.reasonCode"))
+            .and_then(JsonValue::as_str)
+            .map(str::to_string),
+        payload: item.get("payload").cloned().filter(|v| !v.is_null()),
+        fireweave_reason: item
+            .get("reason")
+            .and_then(JsonValue::as_str)
+            .map(str::to_string),
+        from_cache: false,
+        extra_metadata: Default::default(),
     }
 }
 
@@ -169,116 +304,36 @@ impl BackendAdapter for FireweaveRemoteAdapter {
         control_point_key: &str,
         context: &EvaluationContext,
     ) -> Result<FlagResolution, FireweaveError> {
-        if self.closed.load(Ordering::SeqCst) {
-            return Err(FireweaveError::new(ErrorKind::AlreadyClosed));
-        }
-        if !self.ready.load(Ordering::SeqCst) {
-            return Err(FireweaveError::new(ErrorKind::NotReady));
-        }
-        let targeting_key = context.targeting_key.clone().unwrap_or_default();
-        if targeting_key.is_empty() {
-            return Err(FireweaveError::targeting_key_missing());
-        }
-
-        let mut body = serde_json::Map::new();
-        body.insert("targetingKey".to_string(), JsonValue::String(targeting_key));
-        body.insert(
-            "controlPointKeys".to_string(),
-            JsonValue::Array(vec![JsonValue::String(control_point_key.to_string())]),
-        );
-
-        let mut attributes = serde_json::Map::new();
-        let mut groups: Option<serde_json::Map<String, JsonValue>> = None;
-        let mut group_properties: Option<serde_json::Map<String, JsonValue>> = None;
-        for (k, v) in context.attributes.iter() {
-            if (k == "groups" || k == "fireweave.groups") && v.is_object() {
-                groups = v.as_object().cloned();
-                continue;
-            }
-            if (k == "groupProperties" || k == "fireweave.groupProperties") && v.is_object() {
-                group_properties = v.as_object().cloned();
-                continue;
-            }
-            if k.starts_with('$') || k.starts_with("fireweave.") {
-                continue;
-            }
-            attributes.insert(k.clone(), v.clone());
-        }
-        if !attributes.is_empty() {
-            body.insert("attributes".to_string(), JsonValue::Object(attributes));
-        }
-        if let Some(g) = groups {
-            body.insert("groups".to_string(), JsonValue::Object(g));
-        }
-        if let Some(gp) = group_properties {
-            body.insert("groupProperties".to_string(), JsonValue::Object(gp));
-        }
-
-        let data = self.request(EVALUATE_PATH, &JsonValue::Object(body))?;
-        let decisions = data
-            .get("decisions")
-            .and_then(JsonValue::as_array)
-            .cloned()
-            .unwrap_or_default();
-        let quota_limited = data
-            .get("quotaLimited")
-            .and_then(JsonValue::as_bool)
-            .unwrap_or(false);
-        let item = decisions
-            .iter()
-            .find(|d| {
-                d.get("controlPointKey").and_then(JsonValue::as_str) == Some(control_point_key)
-            })
-            .filter(|item| item.get("found").and_then(JsonValue::as_bool) != Some(false));
-
+        let answer = self
+            .evaluate(Some(control_point_key), context)
+            .map_err(|failed| failed.error)?;
         // key unknown to the backend -> ERROR/ControlPointNotFound
         // (spec/control-points.md return-discipline table) — deliberately
         // NOT matched: false (that path means the local-mode "no decision,
         // use the caller's default" seam, which does not apply to remote's
         // "unknown key" row).
-        let item = match item {
-            Some(item) => item,
-            None => return Err(FireweaveError::flag_not_found(quota_limited)),
-        };
+        answer
+            .decisions
+            .into_iter()
+            .flatten()
+            .find(|(key, _)| key == control_point_key)
+            .and_then(|(_, result)| result)
+            .ok_or_else(|| FireweaveError::flag_not_found(answer.quota_limited))
+    }
 
-        let meta = item
-            .get("controlPointMetadata")
-            .and_then(JsonValue::as_object);
-        Ok(FlagResolution {
-            value: item.get("value").cloned().unwrap_or(JsonValue::Null),
-            variant: item
-                .get("variant")
-                .and_then(JsonValue::as_str)
-                .map(str::to_string),
-            enabled: item
-                .get("enabled")
-                .and_then(JsonValue::as_bool)
-                .unwrap_or(true),
-            matched: true,
-            version: meta
-                .and_then(|m| m.get("fireweave.controlPointVersion"))
-                .and_then(JsonValue::as_i64),
-            vendor_control_point_id: meta
-                .and_then(|m| m.get("fireweave.vendorControlPointId"))
-                .and_then(JsonValue::as_i64),
-            // vendor_control_point_id/reason_code above are passed straight through
-            // from the server's own controlPointMetadata, no client-side re-gate:
-            // fw-server already applies ruling 11 before this response is
-            // built, and spec/remote-evaluate.schema.json's decisionItem
-            // carries no separate conditionIndex field to re-check against
-            // (see application::ports::FlagResolution's doc comment).
-            reason_code: meta
-                .and_then(|m| m.get("fireweave.reasonCode"))
-                .and_then(JsonValue::as_str)
-                .map(str::to_string),
-            payload: item.get("payload").cloned().filter(|v| !v.is_null()),
-            fireweave_reason: item
-                .get("reason")
-                .and_then(JsonValue::as_str)
-                .map(str::to_string),
-            from_cache: false,
-            extra_metadata: Default::default(),
-        })
+    fn resolve_all(&self, context: &EvaluationContext) -> Result<TargetResults, FireweaveError> {
+        let answer = self
+            .evaluate(None, context)
+            .map_err(|failed| failed.error)?;
+        let decisions = answer
+            .decisions
+            .ok_or_else(|| FireweaveError::new(ErrorKind::MalformedResponse))?;
+        let not_found = FireweaveError::flag_not_found(answer.quota_limited);
+        let results = decisions
+            .into_iter()
+            .map(|(key, result)| (key, result.ok_or_else(|| not_found.clone())))
+            .collect();
+        Ok(TargetResults::new(results, Err(not_found)))
     }
 
     fn shutdown(&self, _timeout_ms: u64) {
@@ -332,7 +387,7 @@ impl BackendAdapter for FireweaveRemoteAdapter {
         for _attempt in 0..2 {
             match self.request(REGISTER_TARGET_PATH, &JsonValue::Object(body.clone())) {
                 Ok(_) => return RegisterTargetResult::success(),
-                Err(err) => {
+                Err(CallError { error: err, .. }) => {
                     let retryable = err.retryable();
                     last_error = Some(err);
                     if !retryable {
@@ -491,5 +546,46 @@ mod tests {
         assert!(!decision
             .control_point_metadata
             .contains_key("fireweave.reasonCode"));
+    }
+
+    /// RC-15: "no answer" is about the server, a bad answer about its control
+    /// point. What happened decides it; the public kinds stay as in 3.1.
+    #[test]
+    fn no_answer_or_a_bad_answer() {
+        const HALF: &str = "HTTP/1.1 200 OK\r\nContent-Length: 99\r\n\r\n{";
+        // RC-11: also a 3xx with results is a failed call.
+        const REDIRECT: &str = "HTTP/1.1 300 X\r\nContent-Length: 58\r\n\r\n{\"decisions\":[{\"controlPointKey\":\"a\",\"value\":true}]}      ";
+        let cases = [
+            (REDIRECT, 0, Failure::BadAnswer, ErrorKind::Network),
+            ("", 0, Failure::NoAnswer, ErrorKind::Network),
+            ("", 1, Failure::NoAnswer, ErrorKind::Timeout),
+            (HALF, 0, Failure::BadAnswer, ErrorKind::MalformedResponse),
+            (HALF, 1, Failure::BadAnswer, ErrorKind::MalformedResponse),
+        ];
+        for (answer, seconds, failure, kind) in cases {
+            let listener = TcpListener::bind("127.0.0.1:0").expect("bind test server");
+            let adapter = FireweaveRemoteAdapter::new(RemoteAdapterConfig {
+                api_url: format!("http://{}", listener.local_addr().expect("local_addr")),
+                api_key: "test-key".to_string(),
+                allowed_hosts: None,
+                request_timeout_ms: 200,
+            });
+            adapter.initialize().expect("initialize");
+            thread::spawn(move || {
+                let (mut stream, _) = listener.accept().expect("accept");
+                let mut request = Vec::new();
+                // The body is JSON, so the request ends with a brace.
+                while !request.ends_with(b"}") {
+                    let mut byte = [0];
+                    stream.read_exact(&mut byte).expect("read the request");
+                    request.push(byte[0]);
+                }
+                let _ = stream.write_all(answer.as_bytes());
+                thread::sleep(Duration::from_secs(seconds));
+            });
+            let context = EvaluationContext::new().with_targeting_key("user-1");
+            let failed = adapter.evaluate(Some("a"), &context).unwrap_err();
+            assert_eq!((failed.failure, failed.error.kind), (failure, kind));
+        }
     }
 }
