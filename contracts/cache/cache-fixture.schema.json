@@ -99,6 +99,7 @@
             "targetingKey": { "type": "string" },
             "key": { "type": "string" },
             "hang": { "const": true },
+            "timeout": { "const": true },
             "body": {},
             "quotaLimited": { "const": true },
             "html": { "const": true },

@@ -129,28 +129,35 @@ control point:
 
 A cancel by the caller ends the call of that caller only. It starts no wait.
 
-**The wait of step 2 [RC-15].** It lasts 30 seconds. Its state is kept **for each control point**: failures of
-one control point never hold back another one, because one can answer 502 while the other answers 200. The
-call without keys of `forTarget` counts as one more control point. "Target" is the target with its
-attributes and groups. For one control point:
+**The wait of step 2 [RC-15].** It lasts 30 seconds. "Target" is the target with its attributes and groups.
 
-- A failed call for a target that **has** a result: this target waits alone. Only its own success, a stream
-  message or a stream that opens ends this wait early.
-- A second, different target fails, and no call for this control point succeeded since the failure of the
-  first: it is an outage, and **all** targets wait. A call that succeeds ends this wait. The targets that
-  failed go on waiting alone.
-- A target counts for this only with its first failure since its own last success. So targets that always
-  fail cannot hold back the others again and again.
-- A target without a result never counts and never waits. It calls at each read, as in 3.1.
-- When a wait is over and there was no success, **one** read asks fw-server, and the wait starts again for the
-  others until this read has its answer. So not all reads hang on a server that is still down. After the wait
-  of all, only a target that did not fail itself asks for the others. A target that failed asks only for
-  itself.
-- A read that asked for the others and ended without a success, in **any** way (a failed call, a 400, a cancel,
-  an error of the transport), is one of the targets that failed: it does not ask first again.
-- A failure during an active wait does not make this wait longer.
-- The state is there only while a control point has a failure and no success since. It goes away with a
-  success, with the result it belongs to, and with a 401.
+1. **No answer** (a timeout, no connection, an end before the status) is a failure of the **server**. Each other
+   failed call is a failure of its **control point**; the call of `forTarget` counts as one more control point.
+   Each of these places has its own state. A read waits when the server or its control point says so.
+2. A failed call for a target that has the result: the target waits alone in this place.
+3. The first failures of two different targets in one place, with no success there in between: all targets
+   wait there. A first failure is the first one since the target's own last success there.
+4. A success ends the wait of all and the target's own wait, for its control point and for the server. Each
+   other answer, also a 502 or a 400, does the same for the server only.
+5. A wait that is over without a success starts again, and the read that finds it over asks fw-server. In the
+   wait of all only a target without an own wait can ask for all.
+6. A read that asked for all and ended without a success, in any way, gets its own wait there.
+
+A target without the result never waits and never counts. A failure or a cancel does not make a wait longer,
+and a cancel starts none except by 6. A stream message, or a stream that opens, ends each wait. The state goes
+away with a success, with the results of the target, and with a 401.
+
+Why:
+
+- During a migration one control point can answer 502 while another one answers 200. So failures of one never
+  hold back another (1).
+- A server that does not answer costs the full time limit for each call. A page that reads ten control points
+  one after the other must wait for one call, not for ten (1).
+- One bad target, or some random failures, must not make the results of the others old (2, 3).
+- A bad answer proves that the server is there. Without this, a control point that always answers 502 and is
+  always read first would keep the wait of the server for minutes after a short outage (4).
+- Not all reads may hang on a server that is still down (5). Without 6 a bad target that always reads first
+  would hold back the others without an end.
 
 The time of a result starts when its answer arrives. On a server a monotonic clock is enough. In an app the
 clock must also count while the device sleeps: `ContinuousClock` in Swift. The web and Dart have no such

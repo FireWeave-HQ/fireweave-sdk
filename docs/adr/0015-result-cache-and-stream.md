@@ -36,8 +36,9 @@ Option 2, chosen by the owner on 2026-12-26. The rules are in
   the read, so new code that reads a new field works before a person sets it. No project has a json value
   yet, so no result of an existing app changes.
 - `stream` alone reads from memory for 30 seconds in a server SDK. After a failed call a server waits 30
-  seconds at most, also with a longer `refreshInterval`. The wait is kept for each control point,
-  because one can fail while another answers. A target that fails waits alone; after
+  seconds at most, also with a longer `refreshInterval`. No answer at all makes reads of each
+  control point wait; an answer that is a failure only those of its control point, because one can fail while
+  another answers. A target that fails waits alone; after
   the first failures of two targets all wait, and after a wait one read asks. So one bad target or some random
   failures do not make the results of the others old, and in an outage almost no read waits for the timeout.
 - After a 401 a server SDK deletes its results. The client SDKs keep them, as in 3.1.
