@@ -34,6 +34,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executor;
 import java.util.concurrent.Flow;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.BooleanSupplier;
 
 /**
  * fw-server as a fixture of contracts/cache scripts it, without a socket: an {@link HttpClient}
@@ -52,6 +53,9 @@ final class FakeFwServer extends HttpClient {
     /** The "stream-answer" step. */
     volatile JsonNode streamAnswer = JSON.createObjectNode();
     private HttpResponse.BodySubscriber<?> streamBody;
+    BooleanSupplier streamCancelled;
+    /** With "lateHeaders" in {@link #streamAnswer}: brings the headers of the stream. */
+    Runnable lateHeaders;
     /** When set, no evaluate call ends before it opens. */
     volatile CountDownLatch gate;
 
@@ -232,7 +236,8 @@ final class FakeFwServer extends HttpClient {
         HttpResponse.BodySubscriber<T> subscriber = handler.apply(info(status, isStream ? "text/event-stream" : "text/html"));
         CompletableFuture<HttpResponse<T>> response = new CompletableFuture<>();
         boolean[] cancelled = {false};
-        subscriber.onSubscribe(new Flow.Subscription() {
+        streamCancelled = () -> cancelled[0];
+        Flow.Subscription subscription = new Flow.Subscription() {
             @Override
             public void request(long n) {
             }
@@ -241,8 +246,13 @@ final class FakeFwServer extends HttpClient {
             public void cancel() {
                 cancelled[0] = true;
             }
-        });
+        };
         streamBody = subscriber;
+        if (answer.has("lateHeaders")) {
+            lateHeaders = () -> subscriber.onSubscribe(subscription);
+            return response;
+        }
+        subscriber.onSubscribe(subscription);
         if (cancelled[0]) {
             return response;
         }

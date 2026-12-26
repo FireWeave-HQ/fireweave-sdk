@@ -217,6 +217,25 @@ class ChangeStreamTest {
     }
 
     @Test
+    void aConnectionWhoseHeadersComeAfterItsEndIsClosed() throws IOException {
+        fake.streamAnswer = new ObjectMapper().readTree("{\"lateHeaders\":true}");
+        ChangeStream stream = open(0.5);
+        try {
+            timer.advance(30_000);
+        } catch (IllegalStateException e) {
+            // The faulty log function, as above.
+        }
+        fake.lateHeaders.run();
+        assertTrue(fake.streamCancelled.getAsBoolean(), "after 30 seconds without a byte");
+
+        timer.advance(300_000);
+        assertEquals(2, fake.streams.get());
+        stream.close();
+        fake.lateHeaders.run();
+        assertTrue(fake.streamCancelled.getAsBoolean(), "after close");
+    }
+
+    @Test
     void after404NothingIsLeft() throws IOException {
         fake.streamAnswer = new ObjectMapper().readTree("{\"status\":404}");
         ChangeStream stream;

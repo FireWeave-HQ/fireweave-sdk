@@ -57,14 +57,12 @@ class CacheContractsTest {
 
     /**
      * Cases whose expectation is not what the published Java 3.1.1 does, by "fixture/case". Java
-     * keeps its 3.1 result (RC-1, RC-11), so they fail; the report says so. Each must still fail:
+     * keeps its 3.1 result (RC-1), so they fail; the report says so. Each must still fail:
      * a case that passes must leave this list.
      */
     private static final Map<String, String> KNOWN_GAPS = Map.of(
             "unchanged-3.1/a-wrong-type-gives-the-default",
-            "Java 3.1.1 does not check the type of a remote value: the details form gives it as it is",
-            "cache-no-result/without-a-last-known-result",
-            "Java 3.1.1 gives MalformedResponse for a body that is the JSON null, not Internal");
+            "Java 3.1.1 does not check the type of a remote value: the details form gives it as it is");
 
     private static final Map<String, ObjectNode> REPORT = new LinkedHashMap<>();
 

@@ -126,6 +126,13 @@ class RemoteCallEndsTest {
     }
 
     @Test
+    void aRedirectIsNoAnswerWhateverItsBodySays() {
+        String body = "{\"decisions\":[{\"controlPointKey\":\"a\",\"value\":true,\"found\":true}]}";
+        check(ErrorKind.ControlPointNotFound, Reply.BAD,
+                end("HTTP/1.1 302 Found\r\nContent-Length: " + body.length() + "\r\n\r\n" + body, false));
+    }
+
+    @Test
     void theStatusTellsABadTarget() {
         check(ErrorKind.BackendUnavailable, Reply.BAD_REQUEST, end("HTTP/1.1 400 Bad Request\r\nContent-Length: 2\r\n\r\n{}", false));
         check(ErrorKind.BackendUnavailable, Reply.BAD, end("HTTP/1.1 422 X\r\nContent-Length: 2\r\n\r\n{}", false));
