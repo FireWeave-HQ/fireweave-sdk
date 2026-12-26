@@ -162,8 +162,7 @@ final class ResultCache {
         String key = request.controlPointKey();
         Decision decision = read(target, key,
                 () -> entries.get(target + key).decision,
-                error -> RemoteTargetResults.checked(
-                        RemoteTargetResults.answer(lastKnown(target, key, error), request), request),
+                error -> lastKnown(target, key, error),
                 call -> {
                     Decision answer;
                     try {

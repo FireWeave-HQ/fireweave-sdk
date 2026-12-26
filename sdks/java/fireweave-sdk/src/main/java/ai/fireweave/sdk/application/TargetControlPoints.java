@@ -26,7 +26,7 @@ public final class TargetControlPoints {
         if (invalid != null) {
             return FireweaveRuntime.errorDecision(controlPointKey, defaultValue, invalid);
         }
-        return FireweaveRuntime.decide(request -> RemoteTargetResults.checked(results.evaluate(request), request),
+        return FireweaveRuntime.decide(results,
                 new EvaluationRequest(controlPointKey, type, defaultValue, EvaluationContext.empty(), options));
     }
 

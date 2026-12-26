@@ -99,6 +99,23 @@ class StartResultsTest {
     }
 
     @Test
+    void aRemoteValueOfTheWrongTypeGivesTheDefaultWithTypeMismatch() {
+        Fw.start(remote().build()); // "a" is true
+        Decision d = Fw.controlPoints().getStringDetails("a", "x", USER);
+        assertEquals(JsonValue.of("x"), d.value());
+        assertEquals(Reasons.ERROR, d.reason());
+        assertEquals(ErrorKind.TypeMismatch, d.error().kind());
+        assertEquals(ErrorKind.TypeMismatch, Fw.controlPoints().getNumberDetails("a", 1, USER).error().kind());
+        assertEquals(ErrorKind.TypeMismatch,
+                Fw.controlPoints().getObjectDetails("a", JsonValue.ofObject(Map.of()), USER).error().kind());
+        assertEquals("x", Fw.controlPoints().getStringValue("a", "x", USER));
+        assertEquals(4, requests.size());
+
+        assertEquals(ErrorKind.TypeMismatch, Fw.controlPoints().getObjectDetails("a", null, USER).error().kind());
+        assertEquals(4, requests.size(), "a null default is refused before the call, as in 3.1");
+    }
+
+    @Test
     void theTargetHasTheNineReadMethodsWithoutTheContext() throws IOException {
         Path root = Paths.get("").toAbsolutePath();
         while (!Files.exists(root.resolve("conformance/surface"))) {

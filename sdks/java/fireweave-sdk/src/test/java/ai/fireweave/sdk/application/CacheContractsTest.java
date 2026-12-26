@@ -42,7 +42,6 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
-import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /**
  * The shared result cache and stream suite (contracts/cache/, spec/result-cache.md) on Java. Each
@@ -54,15 +53,6 @@ class CacheContractsTest {
 
     private static final String LANG = "java";
     private static final ObjectMapper JSON = new ObjectMapper();
-
-    /**
-     * Cases whose expectation is not what the published Java 3.1.1 does, by "fixture/case". Java
-     * keeps its 3.1 result (RC-1), so they fail; the report says so. Each must still fail:
-     * a case that passes must leave this list.
-     */
-    private static final Map<String, String> KNOWN_GAPS = Map.of(
-            "unchanged-3.1/a-wrong-type-gives-the-default",
-            "Java 3.1.1 does not check the type of a remote value: the details form gives it as it is");
 
     private static final Map<String, ObjectNode> REPORT = new LinkedHashMap<>();
 
@@ -105,11 +95,6 @@ class CacheContractsTest {
                         row.put("status", "fail").put("message", row.get("message").asText() + name + ": " + t.getMessage() + "; ");
                     }
                     cases.addObject().put("name", name).put("status", failure == null ? "pass" : "fail");
-                    String gap = KNOWN_GAPS.get(id + "/" + name);
-                    if (gap != null) {
-                        assertNotNull(failure, "this case passes now: remove it from KNOWN_GAPS");
-                        assumeTrue(false, "known gap: " + gap);
-                    }
                     if (failure != null) {
                         throw failure;
                     }

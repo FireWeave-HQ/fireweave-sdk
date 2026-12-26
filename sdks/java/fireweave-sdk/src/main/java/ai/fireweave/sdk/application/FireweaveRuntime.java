@@ -252,7 +252,11 @@ public final class FireweaveRuntime implements AutoCloseable {
     /** One valid read of {@code source}. Never throws. */
     static Decision decide(TargetResults source, EvaluationRequest request) {
         try {
-            return withDefaultFields(source.evaluate(request), request);
+            Decision d = source.evaluate(request);
+            if (!Validation.matchesExpectedType(d.value(), request.type())) {
+                throw new FireweaveException(ErrorKind.TypeMismatch);
+            }
+            return withDefaultFields(d, request);
         } catch (FireweaveException e) {
             return errorDecision(request.controlPointKey(), request.defaultValue(), e);
         } catch (RuntimeException e) {

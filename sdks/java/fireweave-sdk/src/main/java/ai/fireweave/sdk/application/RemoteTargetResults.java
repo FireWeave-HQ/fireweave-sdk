@@ -4,7 +4,6 @@ import ai.fireweave.sdk.domain.Decision;
 import ai.fireweave.sdk.domain.ErrorKind;
 import ai.fireweave.sdk.domain.FireweaveException;
 import ai.fireweave.sdk.domain.JsonValue;
-import ai.fireweave.sdk.domain.Validation;
 
 import java.util.Collections;
 import java.util.LinkedHashMap;
@@ -63,18 +62,6 @@ public final class RemoteTargetResults implements TargetResults {
             }
         });
         return b.build();
-    }
-
-    /**
-     * {@code d}, when its value has the type of the read; else throws TypeMismatch. For last known
-     * results and {@code forTarget} only: a single read of a new result never checked it, and a
-     * minor version keeps that (RC-1).
-     */
-    static Decision checked(Decision d, EvaluationRequest request) {
-        if (!Validation.matchesExpectedType(d.value(), request.type())) {
-            throw new FireweaveException(ErrorKind.TypeMismatch);
-        }
-        return d;
     }
 
     /** A builder with everything of {@code d} but its metadata. */
