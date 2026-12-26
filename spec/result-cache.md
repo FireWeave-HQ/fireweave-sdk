@@ -131,15 +131,18 @@ A cancel by the caller ends the call of that caller only. It starts no wait.
 **The wait of step 2 [RC-15].** It lasts 30 seconds. "Target" is the target with its attributes and groups:
 200 control points of one target that fail together are one failure.
 
-- Only a failed call for a target that **has** a result starts a wait. A target without one calls at each
-  read, as in 3.1, and holds back nobody.
-- The first failure of a target holds back **all** targets, because it can be an outage. So an outage is one
-  failed call, and then no call for 30 seconds for any result that is there.
-- When the previous call of the same target also failed, the target is the problem: only **it** waits.
-  This wait goes on while other targets succeed. A success of the target itself ends it.
-- A call that succeeds ends the wait of all targets.
-- An active wait of all is not started again and not made longer. A wait of one target is not made longer.
-- A stream message, or a stream that opens, ends each wait.
+- A failed call for a target that **has** a result: this target waits alone. Only its own success, a stream
+  message or a stream that opens ends this wait early.
+- A second, different target fails, and no call succeeded since the failure of the first: it is an outage, and
+  **all** targets wait. A call that succeeds ends this wait. The targets that failed go on waiting alone.
+- A target counts for this only with its first failure since its own last success. So targets that always
+  fail cannot hold back the others again and again.
+- A target without a result never counts and never waits. It calls at each read, as in 3.1.
+- When a wait is over and there was no success, **one** read asks fw-server, and the wait starts again for the
+  others until this read has its answer. So not all reads hang on a server that is still down. After the wait
+  of all, only a target that did not fail itself asks for the others; when its call fails too, it is one of
+  the targets that failed. A target that failed asks only for itself.
+- A failure during an active wait does not make this wait longer.
 
 The time of a result starts when its answer arrives. On a server a monotonic clock is enough. In an app the
 clock must also count while the device sleeps: `ContinuousClock` in Swift. Dart has no such clock: use the

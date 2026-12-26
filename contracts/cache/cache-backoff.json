@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "cache-backoff",
   "suite": "cache",
-  "description": "After a failed call, reads that have a result make no call for 30 seconds, for every target. A bad target does not hold back the others.",
+  "description": "After a failed call its target waits 30 seconds. After first failures of two targets all wait. After a wait one read asks. Bad targets do not hold back the others.",
   "rules": [
     "RC-15"
   ],
@@ -10,7 +10,506 @@
   "provisional": false,
   "cases": [
     {
-      "name": "an-outage-is-one-failure-in-30-seconds",
+      "name": "only-the-target-that-failed-waits",
+      "options": {
+        "refreshIntervalMs": 30000
+      },
+      "steps": [
+        {
+          "do": "answer",
+          "status": 200,
+          "decisions": {
+            "a": true
+          }
+        },
+        {
+          "do": "read",
+          "key": "a",
+          "type": "boolean",
+          "default": false,
+          "context": {
+            "targetingKey": "bad"
+          },
+          "expect": {
+            "value": true,
+            "reason": "TARGETING_MATCH",
+            "calls": 1
+          }
+        },
+        {
+          "do": "read",
+          "key": "a",
+          "type": "boolean",
+          "default": false,
+          "context": {
+            "targetingKey": "u-1"
+          },
+          "expect": {
+            "value": true,
+            "reason": "TARGETING_MATCH",
+            "calls": 1
+          }
+        },
+        {
+          "do": "advance",
+          "ms": 30000
+        },
+        {
+          "do": "answer",
+          "status": 502,
+          "targetingKey": "bad"
+        },
+        {
+          "do": "read",
+          "key": "a",
+          "type": "boolean",
+          "default": false,
+          "context": {
+            "targetingKey": "bad"
+          },
+          "expect": {
+            "value": true,
+            "reason": "STALE",
+            "calls": 1
+          }
+        },
+        {
+          "do": "read",
+          "key": "a",
+          "type": "boolean",
+          "default": false,
+          "context": {
+            "targetingKey": "bad"
+          },
+          "times": 5,
+          "expect": {
+            "value": true,
+            "reason": "STALE",
+            "calls": 0
+          }
+        },
+        {
+          "do": "read",
+          "key": "a",
+          "type": "boolean",
+          "default": false,
+          "context": {
+            "targetingKey": "u-1"
+          },
+          "expect": {
+            "value": true,
+            "reason": "TARGETING_MATCH",
+            "calls": 1
+          }
+        },
+        {
+          "do": "advance",
+          "ms": 29999
+        },
+        {
+          "do": "read",
+          "key": "a",
+          "type": "boolean",
+          "default": false,
+          "context": {
+            "targetingKey": "bad"
+          },
+          "expect": {
+            "value": true,
+            "reason": "STALE",
+            "calls": 0
+          }
+        },
+        {
+          "do": "advance",
+          "ms": 1
+        },
+        {
+          "do": "read",
+          "key": "a",
+          "type": "boolean",
+          "default": false,
+          "context": {
+            "targetingKey": "bad"
+          },
+          "expect": {
+            "value": true,
+            "reason": "STALE",
+            "calls": 1
+          }
+        }
+      ]
+    },
+    {
+      "name": "30-seconds-also-with-a-longer-interval",
+      "options": {
+        "refreshIntervalMs": 3600000
+      },
+      "steps": [
+        {
+          "do": "answer",
+          "status": 200,
+          "decisions": {
+            "a": true
+          }
+        },
+        {
+          "do": "read",
+          "key": "a",
+          "type": "boolean",
+          "default": false,
+          "context": {
+            "targetingKey": "u-1"
+          },
+          "expect": {
+            "value": true,
+            "reason": "TARGETING_MATCH",
+            "calls": 1
+          }
+        },
+        {
+          "do": "advance",
+          "ms": 3600000
+        },
+        {
+          "do": "answer",
+          "status": 500
+        },
+        {
+          "do": "read",
+          "key": "a",
+          "type": "boolean",
+          "default": false,
+          "context": {
+            "targetingKey": "u-1"
+          },
+          "expect": {
+            "value": true,
+            "reason": "STALE",
+            "calls": 1
+          }
+        },
+        {
+          "do": "answer",
+          "status": 200,
+          "decisions": {
+            "a": false
+          }
+        },
+        {
+          "do": "advance",
+          "ms": 29999
+        },
+        {
+          "do": "read",
+          "key": "a",
+          "type": "boolean",
+          "default": false,
+          "context": {
+            "targetingKey": "u-1"
+          },
+          "expect": {
+            "value": true,
+            "reason": "STALE",
+            "calls": 0
+          }
+        },
+        {
+          "do": "advance",
+          "ms": 1
+        },
+        {
+          "do": "read",
+          "key": "a",
+          "type": "boolean",
+          "default": true,
+          "context": {
+            "targetingKey": "u-1"
+          },
+          "expect": {
+            "value": false,
+            "reason": "TARGETING_MATCH",
+            "calls": 1
+          }
+        }
+      ]
+    },
+    {
+      "name": "an-outage-is-two-failures-and-then-one-call-in-30-seconds",
+      "options": {
+        "refreshIntervalMs": 30000
+      },
+      "steps": [
+        {
+          "do": "answer",
+          "status": 200,
+          "decisions": {
+            "a": true
+          }
+        },
+        {
+          "do": "read",
+          "key": "a",
+          "type": "boolean",
+          "default": false,
+          "context": {
+            "targetingKey": "u-1"
+          },
+          "expect": {
+            "value": true,
+            "reason": "TARGETING_MATCH",
+            "calls": 1
+          }
+        },
+        {
+          "do": "read",
+          "key": "a",
+          "type": "boolean",
+          "default": false,
+          "context": {
+            "targetingKey": "u-2"
+          },
+          "expect": {
+            "value": true,
+            "reason": "TARGETING_MATCH",
+            "calls": 1
+          }
+        },
+        {
+          "do": "read",
+          "key": "a",
+          "type": "boolean",
+          "default": false,
+          "context": {
+            "targetingKey": "u-3"
+          },
+          "expect": {
+            "value": true,
+            "reason": "TARGETING_MATCH",
+            "calls": 1
+          }
+        },
+        {
+          "do": "read",
+          "key": "a",
+          "type": "boolean",
+          "default": false,
+          "context": {
+            "targetingKey": "u-4"
+          },
+          "expect": {
+            "value": true,
+            "reason": "TARGETING_MATCH",
+            "calls": 1
+          }
+        },
+        {
+          "do": "advance",
+          "ms": 30000
+        },
+        {
+          "do": "answer",
+          "status": 503
+        },
+        {
+          "do": "read",
+          "key": "a",
+          "type": "boolean",
+          "default": false,
+          "context": {
+            "targetingKey": "u-1"
+          },
+          "expect": {
+            "value": true,
+            "reason": "STALE",
+            "calls": 1
+          }
+        },
+        {
+          "do": "read",
+          "key": "a",
+          "type": "boolean",
+          "default": false,
+          "context": {
+            "targetingKey": "u-2"
+          },
+          "expect": {
+            "value": true,
+            "reason": "STALE",
+            "calls": 1
+          }
+        },
+        {
+          "do": "read",
+          "key": "a",
+          "type": "boolean",
+          "default": false,
+          "context": {
+            "targetingKey": "u-1"
+          },
+          "times": 5,
+          "expect": {
+            "value": true,
+            "reason": "STALE",
+            "calls": 0
+          }
+        },
+        {
+          "do": "read",
+          "key": "a",
+          "type": "boolean",
+          "default": false,
+          "context": {
+            "targetingKey": "u-2"
+          },
+          "times": 5,
+          "expect": {
+            "value": true,
+            "reason": "STALE",
+            "calls": 0
+          }
+        },
+        {
+          "do": "read",
+          "key": "a",
+          "type": "boolean",
+          "default": false,
+          "context": {
+            "targetingKey": "u-3"
+          },
+          "times": 5,
+          "expect": {
+            "value": true,
+            "reason": "STALE",
+            "calls": 0
+          }
+        },
+        {
+          "do": "read",
+          "key": "a",
+          "type": "boolean",
+          "default": false,
+          "context": {
+            "targetingKey": "u-4"
+          },
+          "times": 5,
+          "expect": {
+            "value": true,
+            "reason": "STALE",
+            "calls": 0
+          }
+        },
+        {
+          "do": "read",
+          "key": "a",
+          "type": "boolean",
+          "default": false,
+          "context": {
+            "targetingKey": "new"
+          },
+          "expect": {
+            "value": false,
+            "reason": "ERROR",
+            "errorKind": "BackendUnavailable",
+            "calls": 1
+          }
+        },
+        {
+          "do": "advance",
+          "ms": 29999
+        },
+        {
+          "do": "read",
+          "key": "a",
+          "type": "boolean",
+          "default": false,
+          "context": {
+            "targetingKey": "u-3"
+          },
+          "expect": {
+            "value": true,
+            "reason": "STALE",
+            "calls": 0
+          }
+        },
+        {
+          "do": "advance",
+          "ms": 1
+        },
+        {
+          "do": "read",
+          "key": "a",
+          "type": "boolean",
+          "default": false,
+          "context": {
+            "targetingKey": "u-3"
+          },
+          "expect": {
+            "value": true,
+            "reason": "STALE",
+            "calls": 1
+          }
+        },
+        {
+          "do": "read",
+          "key": "a",
+          "type": "boolean",
+          "default": false,
+          "context": {
+            "targetingKey": "u-1"
+          },
+          "expect": {
+            "value": true,
+            "reason": "STALE",
+            "calls": 0
+          }
+        },
+        {
+          "do": "read",
+          "key": "a",
+          "type": "boolean",
+          "default": false,
+          "context": {
+            "targetingKey": "u-2"
+          },
+          "expect": {
+            "value": true,
+            "reason": "STALE",
+            "calls": 0
+          }
+        },
+        {
+          "do": "read",
+          "key": "a",
+          "type": "boolean",
+          "default": false,
+          "context": {
+            "targetingKey": "u-3"
+          },
+          "expect": {
+            "value": true,
+            "reason": "STALE",
+            "calls": 0
+          }
+        },
+        {
+          "do": "read",
+          "key": "a",
+          "type": "boolean",
+          "default": false,
+          "context": {
+            "targetingKey": "u-4"
+          },
+          "expect": {
+            "value": true,
+            "reason": "STALE",
+            "calls": 0
+          }
+        }
+      ]
+    },
+    {
+      "name": "a-success-ends-the-wait-of-all-and-not-the-own-wait",
       "options": {
         "refreshIntervalMs": 30000
       },
@@ -70,7 +569,7 @@
         },
         {
           "do": "answer",
-          "status": 503
+          "status": 500
         },
         {
           "do": "read",
@@ -92,48 +591,13 @@
           "type": "boolean",
           "default": false,
           "context": {
-            "targetingKey": "u-1"
-          },
-          "times": 5,
-          "expect": {
-            "value": true,
-            "reason": "STALE",
-            "calls": 0
-          }
-        },
-        {
-          "do": "read",
-          "key": "a",
-          "type": "boolean",
-          "default": false,
-          "context": {
             "targetingKey": "u-2"
           },
-          "times": 5,
           "expect": {
             "value": true,
             "reason": "STALE",
-            "calls": 0
+            "calls": 1
           }
-        },
-        {
-          "do": "read",
-          "key": "a",
-          "type": "boolean",
-          "default": false,
-          "context": {
-            "targetingKey": "u-3"
-          },
-          "times": 5,
-          "expect": {
-            "value": true,
-            "reason": "STALE",
-            "calls": 0
-          }
-        },
-        {
-          "do": "advance",
-          "ms": 29999
         },
         {
           "do": "read",
@@ -150,20 +614,37 @@
           }
         },
         {
-          "do": "advance",
-          "ms": 1
+          "do": "answer",
+          "status": 200,
+          "decisions": {
+            "a": false
+          }
         },
         {
           "do": "read",
           "key": "a",
           "type": "boolean",
-          "default": false,
+          "default": true,
           "context": {
-            "targetingKey": "u-2"
+            "targetingKey": "u-4"
           },
           "expect": {
-            "value": true,
-            "reason": "STALE",
+            "value": false,
+            "reason": "TARGETING_MATCH",
+            "calls": 1
+          }
+        },
+        {
+          "do": "read",
+          "key": "a",
+          "type": "boolean",
+          "default": true,
+          "context": {
+            "targetingKey": "u-3"
+          },
+          "expect": {
+            "value": false,
+            "reason": "TARGETING_MATCH",
             "calls": 1
           }
         },
@@ -182,17 +663,176 @@
           }
         },
         {
+          "do": "advance",
+          "ms": 30000
+        },
+        {
+          "do": "read",
+          "key": "a",
+          "type": "boolean",
+          "default": true,
+          "context": {
+            "targetingKey": "u-1"
+          },
+          "expect": {
+            "value": false,
+            "reason": "TARGETING_MATCH",
+            "calls": 1
+          }
+        },
+        {
+          "do": "read",
+          "key": "a",
+          "type": "boolean",
+          "default": true,
+          "context": {
+            "targetingKey": "u-2"
+          },
+          "expect": {
+            "value": false,
+            "reason": "TARGETING_MATCH",
+            "calls": 1
+          }
+        }
+      ]
+    },
+    {
+      "name": "a-success-between-two-failures",
+      "options": {
+        "refreshIntervalMs": 30000
+      },
+      "steps": [
+        {
+          "do": "answer",
+          "status": 200,
+          "decisions": {
+            "a": true
+          }
+        },
+        {
           "do": "read",
           "key": "a",
           "type": "boolean",
           "default": false,
           "context": {
-            "targetingKey": "u-3"
+            "targetingKey": "bad"
+          },
+          "expect": {
+            "value": true,
+            "reason": "TARGETING_MATCH",
+            "calls": 1
+          }
+        },
+        {
+          "do": "read",
+          "key": "a",
+          "type": "boolean",
+          "default": false,
+          "context": {
+            "targetingKey": "bad-2"
+          },
+          "expect": {
+            "value": true,
+            "reason": "TARGETING_MATCH",
+            "calls": 1
+          }
+        },
+        {
+          "do": "read",
+          "key": "a",
+          "type": "boolean",
+          "default": false,
+          "context": {
+            "targetingKey": "u-1"
+          },
+          "expect": {
+            "value": true,
+            "reason": "TARGETING_MATCH",
+            "calls": 1
+          }
+        },
+        {
+          "do": "read",
+          "key": "a",
+          "type": "boolean",
+          "default": false,
+          "context": {
+            "targetingKey": "u-2"
+          },
+          "expect": {
+            "value": true,
+            "reason": "TARGETING_MATCH",
+            "calls": 1
+          }
+        },
+        {
+          "do": "advance",
+          "ms": 30000
+        },
+        {
+          "do": "answer",
+          "status": 502,
+          "targetingKey": "bad"
+        },
+        {
+          "do": "answer",
+          "status": 502,
+          "targetingKey": "bad-2"
+        },
+        {
+          "do": "read",
+          "key": "a",
+          "type": "boolean",
+          "default": false,
+          "context": {
+            "targetingKey": "bad"
           },
           "expect": {
             "value": true,
             "reason": "STALE",
-            "calls": 0
+            "calls": 1
+          }
+        },
+        {
+          "do": "read",
+          "key": "a",
+          "type": "boolean",
+          "default": false,
+          "context": {
+            "targetingKey": "u-1"
+          },
+          "expect": {
+            "value": true,
+            "reason": "TARGETING_MATCH",
+            "calls": 1
+          }
+        },
+        {
+          "do": "read",
+          "key": "a",
+          "type": "boolean",
+          "default": false,
+          "context": {
+            "targetingKey": "bad-2"
+          },
+          "expect": {
+            "value": true,
+            "reason": "STALE",
+            "calls": 1
+          }
+        },
+        {
+          "do": "read",
+          "key": "a",
+          "type": "boolean",
+          "default": false,
+          "context": {
+            "targetingKey": "u-2"
+          },
+          "expect": {
+            "value": true,
+            "reason": "TARGETING_MATCH",
+            "calls": 1
           }
         }
       ]
@@ -435,284 +1075,7 @@
       ]
     },
     {
-      "name": "a-bad-target-with-a-result-waits-alone",
-      "options": {
-        "refreshIntervalMs": 30000
-      },
-      "steps": [
-        {
-          "do": "answer",
-          "status": 200,
-          "decisions": {
-            "a": true
-          }
-        },
-        {
-          "do": "read",
-          "key": "a",
-          "type": "boolean",
-          "default": false,
-          "context": {
-            "targetingKey": "bad"
-          },
-          "expect": {
-            "value": true,
-            "reason": "TARGETING_MATCH",
-            "calls": 1
-          }
-        },
-        {
-          "do": "read",
-          "key": "a",
-          "type": "boolean",
-          "default": false,
-          "context": {
-            "targetingKey": "u-1"
-          },
-          "expect": {
-            "value": true,
-            "reason": "TARGETING_MATCH",
-            "calls": 1
-          }
-        },
-        {
-          "do": "read",
-          "key": "a",
-          "type": "boolean",
-          "default": false,
-          "context": {
-            "targetingKey": "u-2"
-          },
-          "expect": {
-            "value": true,
-            "reason": "TARGETING_MATCH",
-            "calls": 1
-          }
-        },
-        {
-          "do": "answer",
-          "status": 502,
-          "targetingKey": "bad"
-        },
-        {
-          "do": "advance",
-          "ms": 30000
-        },
-        {
-          "do": "read",
-          "key": "a",
-          "type": "boolean",
-          "default": false,
-          "context": {
-            "targetingKey": "bad"
-          },
-          "expect": {
-            "value": true,
-            "reason": "STALE",
-            "calls": 1
-          }
-        },
-        {
-          "do": "read",
-          "key": "a",
-          "type": "boolean",
-          "default": false,
-          "context": {
-            "targetingKey": "u-1"
-          },
-          "expect": {
-            "value": true,
-            "reason": "STALE",
-            "calls": 0
-          }
-        },
-        {
-          "do": "advance",
-          "ms": 30000
-        },
-        {
-          "do": "read",
-          "key": "a",
-          "type": "boolean",
-          "default": false,
-          "context": {
-            "targetingKey": "bad"
-          },
-          "expect": {
-            "value": true,
-            "reason": "STALE",
-            "calls": 1
-          }
-        },
-        {
-          "do": "read",
-          "key": "a",
-          "type": "boolean",
-          "default": false,
-          "context": {
-            "targetingKey": "u-1"
-          },
-          "expect": {
-            "value": true,
-            "reason": "TARGETING_MATCH",
-            "calls": 1
-          }
-        },
-        {
-          "do": "read",
-          "key": "a",
-          "type": "boolean",
-          "default": false,
-          "context": {
-            "targetingKey": "bad"
-          },
-          "times": 3,
-          "expect": {
-            "value": true,
-            "reason": "STALE",
-            "calls": 0
-          }
-        },
-        {
-          "do": "read",
-          "key": "a",
-          "type": "boolean",
-          "default": false,
-          "context": {
-            "targetingKey": "u-2"
-          },
-          "expect": {
-            "value": true,
-            "reason": "TARGETING_MATCH",
-            "calls": 1
-          }
-        },
-        {
-          "do": "advance",
-          "ms": 30000
-        },
-        {
-          "do": "read",
-          "key": "a",
-          "type": "boolean",
-          "default": false,
-          "context": {
-            "targetingKey": "bad"
-          },
-          "expect": {
-            "value": true,
-            "reason": "STALE",
-            "calls": 1
-          }
-        },
-        {
-          "do": "read",
-          "key": "a",
-          "type": "boolean",
-          "default": false,
-          "context": {
-            "targetingKey": "u-1"
-          },
-          "expect": {
-            "value": true,
-            "reason": "TARGETING_MATCH",
-            "calls": 1
-          }
-        },
-        {
-          "do": "read",
-          "key": "a",
-          "type": "boolean",
-          "default": false,
-          "context": {
-            "targetingKey": "bad"
-          },
-          "times": 3,
-          "expect": {
-            "value": true,
-            "reason": "STALE",
-            "calls": 0
-          }
-        },
-        {
-          "do": "read",
-          "key": "a",
-          "type": "boolean",
-          "default": false,
-          "context": {
-            "targetingKey": "u-2"
-          },
-          "expect": {
-            "value": true,
-            "reason": "TARGETING_MATCH",
-            "calls": 1
-          }
-        },
-        {
-          "do": "advance",
-          "ms": 30000
-        },
-        {
-          "do": "read",
-          "key": "a",
-          "type": "boolean",
-          "default": false,
-          "context": {
-            "targetingKey": "bad"
-          },
-          "expect": {
-            "value": true,
-            "reason": "STALE",
-            "calls": 1
-          }
-        },
-        {
-          "do": "read",
-          "key": "a",
-          "type": "boolean",
-          "default": false,
-          "context": {
-            "targetingKey": "u-1"
-          },
-          "expect": {
-            "value": true,
-            "reason": "TARGETING_MATCH",
-            "calls": 1
-          }
-        },
-        {
-          "do": "read",
-          "key": "a",
-          "type": "boolean",
-          "default": false,
-          "context": {
-            "targetingKey": "bad"
-          },
-          "times": 3,
-          "expect": {
-            "value": true,
-            "reason": "STALE",
-            "calls": 0
-          }
-        },
-        {
-          "do": "read",
-          "key": "a",
-          "type": "boolean",
-          "default": false,
-          "context": {
-            "targetingKey": "u-2"
-          },
-          "expect": {
-            "value": true,
-            "reason": "TARGETING_MATCH",
-            "calls": 1
-          }
-        }
-      ]
-    },
-    {
-      "name": "two-bad-targets-hold-back-nobody-after-their-first-failure",
+      "name": "bad-targets-that-read-first-hold-back-the-others-one-time",
       "options": {
         "refreshIntervalMs": 30000
       },
@@ -765,6 +1128,24 @@
             "reason": "TARGETING_MATCH",
             "calls": 1
           }
+        },
+        {
+          "do": "read",
+          "key": "a",
+          "type": "boolean",
+          "default": false,
+          "context": {
+            "targetingKey": "u-2"
+          },
+          "expect": {
+            "value": true,
+            "reason": "TARGETING_MATCH",
+            "calls": 1
+          }
+        },
+        {
+          "do": "advance",
+          "ms": 30000
         },
         {
           "do": "answer",
@@ -777,28 +1158,6 @@
           "targetingKey": "bad-2"
         },
         {
-          "do": "advance",
-          "ms": 30000
-        },
-        {
-          "do": "read",
-          "key": "a",
-          "type": "boolean",
-          "default": false,
-          "context": {
-            "targetingKey": "bad"
-          },
-          "expect": {
-            "value": true,
-            "reason": "STALE",
-            "calls": 1
-          }
-        },
-        {
-          "do": "advance",
-          "ms": 30000
-        },
-        {
           "do": "read",
           "key": "a",
           "type": "boolean",
@@ -887,6 +1246,34 @@
           }
         },
         {
+          "do": "read",
+          "key": "a",
+          "type": "boolean",
+          "default": false,
+          "context": {
+            "targetingKey": "u-2"
+          },
+          "expect": {
+            "value": true,
+            "reason": "TARGETING_MATCH",
+            "calls": 1
+          }
+        },
+        {
+          "do": "read",
+          "key": "a",
+          "type": "boolean",
+          "default": false,
+          "context": {
+            "targetingKey": "bad"
+          },
+          "expect": {
+            "value": true,
+            "reason": "STALE",
+            "calls": 0
+          }
+        },
+        {
           "do": "advance",
           "ms": 30000
         },
@@ -933,6 +1320,34 @@
           }
         },
         {
+          "do": "read",
+          "key": "a",
+          "type": "boolean",
+          "default": false,
+          "context": {
+            "targetingKey": "u-2"
+          },
+          "expect": {
+            "value": true,
+            "reason": "TARGETING_MATCH",
+            "calls": 1
+          }
+        },
+        {
+          "do": "read",
+          "key": "a",
+          "type": "boolean",
+          "default": false,
+          "context": {
+            "targetingKey": "bad"
+          },
+          "expect": {
+            "value": true,
+            "reason": "STALE",
+            "calls": 0
+          }
+        },
+        {
           "do": "advance",
           "ms": 30000
         },
@@ -957,6 +1372,216 @@
           "default": false,
           "context": {
             "targetingKey": "bad-2"
+          },
+          "expect": {
+            "value": true,
+            "reason": "STALE",
+            "calls": 1
+          }
+        },
+        {
+          "do": "read",
+          "key": "a",
+          "type": "boolean",
+          "default": false,
+          "context": {
+            "targetingKey": "u-1"
+          },
+          "expect": {
+            "value": true,
+            "reason": "TARGETING_MATCH",
+            "calls": 1
+          }
+        },
+        {
+          "do": "read",
+          "key": "a",
+          "type": "boolean",
+          "default": false,
+          "context": {
+            "targetingKey": "u-2"
+          },
+          "expect": {
+            "value": true,
+            "reason": "TARGETING_MATCH",
+            "calls": 1
+          }
+        },
+        {
+          "do": "read",
+          "key": "a",
+          "type": "boolean",
+          "default": false,
+          "context": {
+            "targetingKey": "bad"
+          },
+          "expect": {
+            "value": true,
+            "reason": "STALE",
+            "calls": 0
+          }
+        }
+      ]
+    },
+    {
+      "name": "a-third-bad-target-that-reads-first-holds-back-the-others-one-time",
+      "options": {
+        "refreshIntervalMs": 30000
+      },
+      "steps": [
+        {
+          "do": "answer",
+          "status": 200,
+          "decisions": {
+            "a": true
+          }
+        },
+        {
+          "do": "read",
+          "key": "a",
+          "type": "boolean",
+          "default": false,
+          "context": {
+            "targetingKey": "bad"
+          },
+          "expect": {
+            "value": true,
+            "reason": "TARGETING_MATCH",
+            "calls": 1
+          }
+        },
+        {
+          "do": "read",
+          "key": "a",
+          "type": "boolean",
+          "default": false,
+          "context": {
+            "targetingKey": "bad-2"
+          },
+          "expect": {
+            "value": true,
+            "reason": "TARGETING_MATCH",
+            "calls": 1
+          }
+        },
+        {
+          "do": "read",
+          "key": "a",
+          "type": "boolean",
+          "default": false,
+          "context": {
+            "targetingKey": "bad-3"
+          },
+          "expect": {
+            "value": true,
+            "reason": "TARGETING_MATCH",
+            "calls": 1
+          }
+        },
+        {
+          "do": "read",
+          "key": "a",
+          "type": "boolean",
+          "default": false,
+          "context": {
+            "targetingKey": "u-1"
+          },
+          "expect": {
+            "value": true,
+            "reason": "TARGETING_MATCH",
+            "calls": 1
+          }
+        },
+        {
+          "do": "advance",
+          "ms": 30000
+        },
+        {
+          "do": "answer",
+          "status": 502,
+          "targetingKey": "bad"
+        },
+        {
+          "do": "answer",
+          "status": 502,
+          "targetingKey": "bad-2"
+        },
+        {
+          "do": "answer",
+          "status": 502,
+          "targetingKey": "bad-3"
+        },
+        {
+          "do": "read",
+          "key": "a",
+          "type": "boolean",
+          "default": false,
+          "context": {
+            "targetingKey": "bad"
+          },
+          "expect": {
+            "value": true,
+            "reason": "STALE",
+            "calls": 1
+          }
+        },
+        {
+          "do": "read",
+          "key": "a",
+          "type": "boolean",
+          "default": false,
+          "context": {
+            "targetingKey": "bad-2"
+          },
+          "expect": {
+            "value": true,
+            "reason": "STALE",
+            "calls": 1
+          }
+        },
+        {
+          "do": "advance",
+          "ms": 30000
+        },
+        {
+          "do": "read",
+          "key": "a",
+          "type": "boolean",
+          "default": false,
+          "context": {
+            "targetingKey": "bad-3"
+          },
+          "expect": {
+            "value": true,
+            "reason": "STALE",
+            "calls": 1
+          }
+        },
+        {
+          "do": "read",
+          "key": "a",
+          "type": "boolean",
+          "default": false,
+          "context": {
+            "targetingKey": "u-1"
+          },
+          "expect": {
+            "value": true,
+            "reason": "STALE",
+            "calls": 0
+          }
+        },
+        {
+          "do": "advance",
+          "ms": 30000
+        },
+        {
+          "do": "read",
+          "key": "a",
+          "type": "boolean",
+          "default": false,
+          "context": {
+            "targetingKey": "bad-3"
           },
           "expect": {
             "value": true,
@@ -1104,101 +1729,7 @@
       ]
     },
     {
-      "name": "30-seconds-also-with-a-longer-interval",
-      "options": {
-        "refreshIntervalMs": 3600000
-      },
-      "steps": [
-        {
-          "do": "answer",
-          "status": 200,
-          "decisions": {
-            "a": true
-          }
-        },
-        {
-          "do": "read",
-          "key": "a",
-          "type": "boolean",
-          "default": false,
-          "context": {
-            "targetingKey": "u-1"
-          },
-          "expect": {
-            "value": true,
-            "reason": "TARGETING_MATCH",
-            "calls": 1
-          }
-        },
-        {
-          "do": "advance",
-          "ms": 3600000
-        },
-        {
-          "do": "answer",
-          "status": 500
-        },
-        {
-          "do": "read",
-          "key": "a",
-          "type": "boolean",
-          "default": false,
-          "context": {
-            "targetingKey": "u-1"
-          },
-          "expect": {
-            "value": true,
-            "reason": "STALE",
-            "calls": 1
-          }
-        },
-        {
-          "do": "answer",
-          "status": 200,
-          "decisions": {
-            "a": false
-          }
-        },
-        {
-          "do": "advance",
-          "ms": 29999
-        },
-        {
-          "do": "read",
-          "key": "a",
-          "type": "boolean",
-          "default": false,
-          "context": {
-            "targetingKey": "u-1"
-          },
-          "expect": {
-            "value": true,
-            "reason": "STALE",
-            "calls": 0
-          }
-        },
-        {
-          "do": "advance",
-          "ms": 1
-        },
-        {
-          "do": "read",
-          "key": "a",
-          "type": "boolean",
-          "default": true,
-          "context": {
-            "targetingKey": "u-1"
-          },
-          "expect": {
-            "value": false,
-            "reason": "TARGETING_MATCH",
-            "calls": 1
-          }
-        }
-      ]
-    },
-    {
-      "name": "all-targets-wait",
+      "name": "after-a-wait-one-read-of-a-target-asks",
       "options": {
         "refreshIntervalMs": 30000
       },
@@ -1207,7 +1738,8 @@
           "do": "answer",
           "status": 200,
           "decisions": {
-            "a": true
+            "a": true,
+            "b": true
           }
         },
         {
@@ -1216,7 +1748,7 @@
           "type": "boolean",
           "default": false,
           "context": {
-            "targetingKey": "u-1"
+            "targetingKey": "bad"
           },
           "expect": {
             "value": true,
@@ -1226,143 +1758,11 @@
         },
         {
           "do": "read",
-          "key": "a",
+          "key": "b",
           "type": "boolean",
           "default": false,
           "context": {
-            "targetingKey": "u-2"
-          },
-          "expect": {
-            "value": true,
-            "reason": "TARGETING_MATCH",
-            "calls": 1
-          }
-        },
-        {
-          "do": "advance",
-          "ms": 30001
-        },
-        {
-          "do": "answer",
-          "status": 500
-        },
-        {
-          "do": "read",
-          "key": "a",
-          "type": "boolean",
-          "default": false,
-          "context": {
-            "targetingKey": "u-1"
-          },
-          "expect": {
-            "value": true,
-            "reason": "STALE",
-            "calls": 1
-          }
-        },
-        {
-          "do": "read",
-          "key": "a",
-          "type": "boolean",
-          "default": false,
-          "context": {
-            "targetingKey": "u-1"
-          },
-          "times": 5,
-          "expect": {
-            "value": true,
-            "reason": "STALE",
-            "calls": 0
-          }
-        },
-        {
-          "do": "read",
-          "key": "a",
-          "type": "boolean",
-          "default": false,
-          "context": {
-            "targetingKey": "u-2"
-          },
-          "times": 5,
-          "expect": {
-            "value": true,
-            "reason": "STALE",
-            "calls": 0
-          }
-        },
-        {
-          "do": "read",
-          "key": "a",
-          "type": "boolean",
-          "default": false,
-          "context": {
-            "targetingKey": "u-3"
-          },
-          "expect": {
-            "value": false,
-            "reason": "ERROR",
-            "errorKind": "BackendUnavailable",
-            "calls": 1
-          }
-        },
-        {
-          "do": "advance",
-          "ms": 29999
-        },
-        {
-          "do": "read",
-          "key": "a",
-          "type": "boolean",
-          "default": false,
-          "context": {
-            "targetingKey": "u-2"
-          },
-          "expect": {
-            "value": true,
-            "reason": "STALE",
-            "calls": 0
-          }
-        },
-        {
-          "do": "advance",
-          "ms": 2
-        },
-        {
-          "do": "read",
-          "key": "a",
-          "type": "boolean",
-          "default": false,
-          "context": {
-            "targetingKey": "u-2"
-          },
-          "expect": {
-            "value": true,
-            "reason": "STALE",
-            "calls": 1
-          }
-        }
-      ]
-    },
-    {
-      "name": "a-success-ends-the-wait",
-      "options": {
-        "refreshIntervalMs": 30000
-      },
-      "steps": [
-        {
-          "do": "answer",
-          "status": 200,
-          "decisions": {
-            "a": true
-          }
-        },
-        {
-          "do": "read",
-          "key": "a",
-          "type": "boolean",
-          "default": false,
-          "context": {
-            "targetingKey": "u-1"
+            "targetingKey": "bad"
           },
           "expect": {
             "value": true,
@@ -1372,11 +1772,12 @@
         },
         {
           "do": "advance",
-          "ms": 30001
+          "ms": 30000
         },
         {
           "do": "answer",
-          "status": 500
+          "status": 502,
+          "targetingKey": "bad"
         },
         {
           "do": "read",
@@ -1384,7 +1785,7 @@
           "type": "boolean",
           "default": false,
           "context": {
-            "targetingKey": "u-1"
+            "targetingKey": "bad"
           },
           "expect": {
             "value": true,
@@ -1393,19 +1794,12 @@
           }
         },
         {
-          "do": "answer",
-          "status": 200,
-          "decisions": {
-            "a": false
-          }
-        },
-        {
           "do": "read",
-          "key": "a",
+          "key": "b",
           "type": "boolean",
           "default": false,
           "context": {
-            "targetingKey": "u-1"
+            "targetingKey": "bad"
           },
           "expect": {
             "value": true,
@@ -1414,16 +1808,20 @@
           }
         },
         {
+          "do": "advance",
+          "ms": 30000
+        },
+        {
           "do": "read",
-          "key": "a",
+          "key": "b",
           "type": "boolean",
-          "default": true,
+          "default": false,
           "context": {
-            "targetingKey": "u-2"
+            "targetingKey": "bad"
           },
           "expect": {
-            "value": false,
-            "reason": "TARGETING_MATCH",
+            "value": true,
+            "reason": "STALE",
             "calls": 1
           }
         },
@@ -1431,14 +1829,14 @@
           "do": "read",
           "key": "a",
           "type": "boolean",
-          "default": true,
+          "default": false,
           "context": {
-            "targetingKey": "u-1"
+            "targetingKey": "bad"
           },
           "expect": {
-            "value": false,
-            "reason": "TARGETING_MATCH",
-            "calls": 1
+            "value": true,
+            "reason": "STALE",
+            "calls": 0
           }
         }
       ]

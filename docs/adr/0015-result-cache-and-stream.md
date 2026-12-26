@@ -36,8 +36,9 @@ Option 2, chosen by the owner on 2026-12-26. The rules are in
   the read, so new code that reads a new field works before a person sets it. No project has a json value
   yet, so no result of an existing app changes.
 - `stream` alone reads from memory for 30 seconds in a server SDK. After a failed call a server waits 30
-  seconds at most, also with a longer `refreshInterval`. The first failure holds back all targets; a target
-  that keeps failing waits alone, so one bad target does not make the results of the others old.
+  seconds at most, also with a longer `refreshInterval`. A target that fails waits alone; after
+  the first failures of two targets all wait, and after a wait one read asks. So one bad target or some random
+  failures do not make the results of the others old, and in an outage almost no read waits for the timeout.
 - After a 401 a server SDK deletes its results. The client SDKs keep them, as in 3.1.
 - No new error kind. A new case would break an exhaustive `match` in Rust and a `switch` in Swift.
 - `POST /v1/capture` is removed from fw-server (owner, 2026-12-26). The SDKs stop calling it. Their public
