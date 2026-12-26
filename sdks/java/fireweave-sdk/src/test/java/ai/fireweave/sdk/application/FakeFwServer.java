@@ -48,6 +48,10 @@ final class FakeFwServer extends HttpClient {
     volatile List<String> requestedKeys;
     /** By "target T", "key K", or "" for the rest: the "answer" step. */
     final Map<String, JsonNode> answers = new ConcurrentHashMap<>();
+    final AtomicInteger streams = new AtomicInteger();
+    /** The "stream-answer" step. */
+    volatile JsonNode streamAnswer = JSON.createObjectNode();
+    private HttpResponse.BodySubscriber<?> streamBody;
     /** When set, no evaluate call ends before it opens. */
     volatile CountDownLatch gate;
 
@@ -218,9 +222,45 @@ final class FakeFwServer extends HttpClient {
         };
     }
 
+    /** A stream request; its body goes on until {@link #endStream} or a cancel. */
     @Override
     public <T> CompletableFuture<HttpResponse<T>> sendAsync(HttpRequest request, HttpResponse.BodyHandler<T> handler) {
-        throw new UnsupportedOperationException();
+        streams.incrementAndGet();
+        JsonNode answer = streamAnswer;
+        int status = answer.path("status").asInt(200);
+        boolean isStream = status == 200 && !answer.has("html");
+        HttpResponse.BodySubscriber<T> subscriber = handler.apply(info(status, isStream ? "text/event-stream" : "text/html"));
+        CompletableFuture<HttpResponse<T>> response = new CompletableFuture<>();
+        boolean[] cancelled = {false};
+        subscriber.onSubscribe(new Flow.Subscription() {
+            @Override
+            public void request(long n) {
+            }
+
+            @Override
+            public void cancel() {
+                cancelled[0] = true;
+            }
+        });
+        streamBody = subscriber;
+        if (cancelled[0]) {
+            return response;
+        }
+        if (!isStream) {
+            sendToStream("{\"ok\":false,\"error\":\"" + answer.path("error").asText() + "\"}");
+            endStream();
+        } else if (!answer.has("silent")) {
+            sendToStream(": ok\n\n");
+        }
+        return response;
+    }
+
+    void sendToStream(String text) {
+        streamBody.onNext(List.of(ByteBuffer.wrap(text.getBytes(StandardCharsets.UTF_8))));
+    }
+
+    void endStream() {
+        streamBody.onComplete();
     }
 
     @Override

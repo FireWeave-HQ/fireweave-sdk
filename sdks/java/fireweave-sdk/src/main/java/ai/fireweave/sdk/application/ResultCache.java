@@ -402,19 +402,18 @@ final class ResultCache {
         boolean known = entries.containsKey(target + key);
         String failedPlace = reply == Reply.NONE ? SERVER : key;
         Wait wait = new Wait(nanos.getAsLong(), ++counter, error, null);
-        boolean asked = false;
         for (String place : new String[] {SERVER, key}) {
             Wait all = outages.get(place);
             // The read that asked for all had no success, however it ended: it must not ask first again.
-            if (known && all != null && target.equals(all.asks) && ownWaits.putIfAbsent(target + place, wait) == null) {
-                asked |= place.equals(failedPlace);
+            if (known && all != null && target.equals(all.asks)) {
+                ownWaits.putIfAbsent(target + place, wait);
             }
         }
         if (reply != Reply.NONE && reply != Reply.BAD) {
             return; // no call, a bad target or an interrupted thread
         }
         // Calls that were on their way when all began to wait say nothing new.
-        if (asked || !known || isActive(ownWaits.get(target + failedPlace)) || isActive(outages.get(failedPlace))) {
+        if (!known || isActive(ownWaits.get(target + failedPlace)) || isActive(outages.get(failedPlace))) {
             return;
         }
         outages.put(failedPlace, outages.containsKey(failedPlace) ? wait : null);

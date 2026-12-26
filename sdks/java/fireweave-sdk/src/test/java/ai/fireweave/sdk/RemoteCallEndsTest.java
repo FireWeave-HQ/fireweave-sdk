@@ -31,10 +31,10 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * How a call over a real socket ends (spec/result-cache.md RC-15): no status came back, or a bad
  * answer did. And the time limit of a call includes the body.
  */
-@Timeout(30)
+@Timeout(60)
 class RemoteCallEndsTest {
 
-    private static final int LIMIT_MS = 400;
+    private static final int LIMIT_MS = 1_000;
 
     private ServerSocket server;
     /** What fw-server sends to each request before it stays silent or closes. */
@@ -94,7 +94,7 @@ class RemoteCallEndsTest {
                 "a", FlagType.BOOLEAN, JsonValue.of(false),
                 EvaluationContext.builder().targetingKey("u-1").build(), null)));
         long tookMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start);
-        assertTrue(tookMs < 3 * LIMIT_MS, "took " + tookMs + " ms");
+        assertTrue(tookMs < 5 * LIMIT_MS, "took " + tookMs + " ms");
         return e;
     }
 

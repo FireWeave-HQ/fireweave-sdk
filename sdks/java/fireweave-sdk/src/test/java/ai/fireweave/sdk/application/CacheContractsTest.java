@@ -17,6 +17,7 @@ import org.junit.jupiter.api.DynamicTest;
 import org.junit.jupiter.api.TestFactory;
 
 import java.io.IOException;
+import java.net.http.HttpClient;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
@@ -30,9 +31,9 @@ import java.util.Map;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.FutureTask;
+import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
-import java.util.concurrent.atomic.AtomicLong;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
@@ -92,7 +93,7 @@ class CacheContractsTest {
                     .put("status", applies ? "pass" : "not-applicable").put("message", "");
             ArrayNode cases = row.putArray("cases");
             REPORT.put(id, row);
-            if (!applies || id.startsWith("stream-")) { // the stream has a commit of its own
+            if (!applies) {
                 continue;
             }
             for (JsonNode c : fixture.get("cases")) {
@@ -134,7 +135,7 @@ class CacheContractsTest {
     private static final class Case {
         private final JsonNode c;
         private final FakeFwServer server = new FakeFwServer();
-        private final AtomicLong nanos = new AtomicLong();
+        private final FakeTimer timer = new FakeTimer();
         private final AtomicInteger logLines = new AtomicInteger();
         private final Map<String, TargetControlPoints> targets = new HashMap<>();
         private FireweaveClient client;
@@ -177,7 +178,22 @@ class CacheContractsTest {
 
                 @Override
                 long nanos() {
-                    return nanos.get();
+                    return timer.nanos();
+                }
+
+                @Override
+                HttpClient streamClient() {
+                    return server;
+                }
+
+                @Override
+                ScheduledExecutorService streamThread() {
+                    return timer;
+                }
+
+                @Override
+                double random() {
+                    return c.path("random").asDouble();
                 }
             });
         }
@@ -210,6 +226,7 @@ class CacheContractsTest {
 
         private void run(JsonNode step, String label) throws Exception {
             int calls = server.calls.get();
+            int streams = server.streams.get();
             int lines = logLines.get();
             String what = step.get("do").asText();
             // The first `advance` counts what start did, so the client starts in the first step that needs it.
@@ -225,8 +242,24 @@ class CacheContractsTest {
                     server.answers.put(step.has("targetingKey") ? "target " + step.get("targetingKey").asText()
                             : step.has("key") ? "key " + step.get("key").asText() : "", step);
                     break;
+                case "stream-answer":
+                    server.streamAnswer = step;
+                    break;
+                case "stream-message":
+                    ObjectNode message = JSON.createObjectNode().put("spreadMs", step.get("spreadMs").asInt());
+                    if (step.has("keys")) {
+                        message.set("keys", step.get("keys"));
+                    }
+                    server.sendToStream("event: change\ndata: " + message + "\n\n");
+                    break;
+                case "stream-heartbeat":
+                    server.sendToStream(": keepalive\n\n");
+                    break;
+                case "stream-end":
+                    server.endStream();
+                    break;
                 case "advance":
-                    nanos.addAndGet(TimeUnit.MILLISECONDS.toNanos(step.get("ms").asLong()));
+                    timer.advance(step.get("ms").asLong());
                     break;
                 case "forTarget":
                     repeat(step, () -> {
@@ -247,6 +280,7 @@ class CacheContractsTest {
                 check(label, expect, d);
             }
             count(label, expect, "calls", server.calls.get() - calls);
+            count(label, expect, "streams", server.streams.get() - streams);
             count(label, expect, "logLines", logLines.get() - lines);
             if (expect.has("requestedKeys")) {
                 List<String> keys = new ArrayList<>();

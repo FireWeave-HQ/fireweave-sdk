@@ -6,12 +6,17 @@ import ai.fireweave.sdk.domain.FireweaveException;
 import ai.fireweave.sdk.domain.Mode;
 import ai.fireweave.sdk.domain.Validation;
 import ai.fireweave.sdk.domain.Validation.Validated;
+import ai.fireweave.sdk.infrastructure.adapters.ChangeStream;
 import ai.fireweave.sdk.infrastructure.adapters.FireweaveLocalAdapter;
 import ai.fireweave.sdk.infrastructure.adapters.FireweaveRemoteAdapter;
 
+import java.net.http.HttpClient;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledThreadPoolExecutor;
+import java.util.concurrent.ThreadLocalRandom;
 import java.util.function.Consumer;
 
 /**
@@ -90,6 +95,26 @@ public final class Fireweave {
         long nanos() {
             return System.nanoTime();
         }
+
+        /** The stream has a client, so a connection, of its own. */
+        HttpClient streamClient() {
+            return HttpClient.newBuilder().followRedirects(HttpClient.Redirect.NEVER)
+                    .connectTimeout(Duration.ofSeconds(30)).build();
+        }
+
+        ScheduledExecutorService streamThread() {
+            ScheduledThreadPoolExecutor one = new ScheduledThreadPoolExecutor(1, task -> {
+                Thread thread = new Thread(task, "fireweave-stream");
+                thread.setDaemon(true);
+                return thread;
+            });
+            one.setRemoveOnCancelPolicy(true); // each byte sets the timer of the silence again
+            return one;
+        }
+
+        double random() {
+            return ThreadLocalRandom.current().nextDouble();
+        }
     }
 
     private static FireweaveClient initRemote(InitOptions options, Platform platform) throws FireweaveException {
@@ -107,12 +132,28 @@ public final class Fireweave {
         };
         ResultCache cache = new ResultCache(adapter::evaluate, adapter::evaluateAll, options.refreshInterval(),
                 options.cache(), onFailure, platform::nanos);
-        FireweaveRuntime runtime = new FireweaveRuntime(configBuilder.build(), adapter, cache);
+        ChangeStream stream = !options.stream() || options.refreshInterval().isZero() ? null
+                : new ChangeStream(platform.streamClient(), options.apiUrl(), options.apiKey(), cache::invalidate,
+                        cache::clear, line -> warn(options, line), platform.streamThread(), platform::nanos, platform::random);
+        FireweaveRuntime runtime = new FireweaveRuntime(configBuilder.build(), adapter, cache,
+                stream == null ? () -> { } : stream::close);
         runtime.initialize();
+        if (stream != null) {
+            stream.open();
+        } else if (options.stream()) {
+            warn(options, "[fireweave] stream has no effect with a refreshInterval of zero, because each read already "
+                    + "asks fw-server. Remove refreshInterval, or set it to 30 seconds or more.");
+        }
         return new FireweaveClient(runtime);
     }
 
-    /** A faulty function of the app must not fail a read. */
+    private static void warn(InitOptions options, String line) {
+        Consumer<String> log = options.log() != null ? options.log()
+                : l -> System.getLogger("ai.fireweave").log(System.Logger.Level.WARNING, l);
+        quietly(() -> log.accept(line));
+    }
+
+    /** A faulty function of the app must not fail a read or the stream. */
     private static void quietly(Runnable customerCode) {
         try {
             customerCode.run();

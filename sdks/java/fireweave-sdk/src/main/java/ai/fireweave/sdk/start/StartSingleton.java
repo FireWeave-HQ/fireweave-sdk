@@ -271,7 +271,8 @@ final class StartSingleton {
         }
         InitOptions.Builder b = InitOptions.builder(Mode.REMOTE).apiKey(r.key).apiUrl(r.url)
                 .refreshInterval(opts.refreshInterval()).stream(opts.stream()).cache(opts.cache())
-                .onCallFailure(StartSingleton::observeRemote);
+                .onCallFailure(StartSingleton::observeRemote)
+                .log(StartSingleton::warn);
         if (r.allowedHosts != null) {
             b.allowedHosts(new java.util.LinkedHashSet<>(r.allowedHosts));
         }
@@ -628,6 +629,13 @@ final class StartSingleton {
     /** Routes the core local adapter's {@code [fireweave:local]} trace through the current sink. */
     private static void info(String line) {
         emit(Collections.singletonList(new Line(System.Logger.Level.INFO, line)));
+    }
+
+    /** A warning of the core client, for example about the change stream; once for the life of the process. */
+    private static void warn(String line) {
+        List<Line> lines = new ArrayList<>(1);
+        warnOnce(lines, line);
+        emit(lines);
     }
 
     private static void emit(List<Line> lines) {

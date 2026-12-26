@@ -45,18 +45,21 @@ public final class FireweaveRuntime implements AutoCloseable {
     private final BackendAdapter adapter;
     /** Where reads get their results; null for the adapter itself. */
     private final ResultCache results;
+    /** Ends the change stream; it returns at once. */
+    private final Runnable endStream;
     private final Set<String> reservedAttributeKeys;
     private final Object stateLock = new Object();
     private volatile LifecycleState state = LifecycleState.UNINITIALIZED;
     private volatile FireweaveError lastError;
 
     public FireweaveRuntime(FireweaveConfig config, BackendAdapter adapter) {
-        this(config, adapter, null);
+        this(config, adapter, null, () -> { });
     }
 
-    /** {@link Fireweave#init} puts its result cache here. */
-    FireweaveRuntime(FireweaveConfig config, BackendAdapter adapter, ResultCache results) {
+    /** {@link Fireweave#init} puts its result cache and the change stream here. */
+    FireweaveRuntime(FireweaveConfig config, BackendAdapter adapter, ResultCache results, Runnable endStream) {
         this.results = results;
+        this.endStream = endStream;
         this.config = java.util.Objects.requireNonNull(config, "config");
         this.adapter = java.util.Objects.requireNonNull(adapter, "adapter");
         // task-10b item 4 (contracts/context/ctx-reserved-keys-rejected.json): bake
@@ -322,6 +325,7 @@ public final class FireweaveRuntime implements AutoCloseable {
                 new java.util.concurrent.atomic.AtomicReference<>();
         Thread closer = new Thread(() -> {
             try {
+                endStream.run();
                 adapter.shutdown();
             } catch (RuntimeException e) {
                 failure.set(e);

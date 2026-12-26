@@ -258,6 +258,52 @@ class ResultCacheTest {
         assertEquals(List.of(0, 0), waits(cache));
     }
 
+    @Test
+    void theWaitOfAControlPointGoesAwayWithItsResult() throws Exception {
+        ResultCache cache = cache(REFRESH, CacheOptions.builder().maxEntries(1).build());
+        keep(cache, "a", "u-1");
+        now.addAndGet(REFRESH.toNanos());
+        Read failed = read(cache, "a", "u-1");
+        nextCall().fail(new FireweaveException(ErrorKind.BackendUnavailable).withReply(Reply.BAD));
+        failed.get();
+        assertEquals(List.of(1, 1), waits(cache));
+        keep(cache, "b", "u-1"); // evicts "a"
+        assertEquals(0, cache.ownWaits.size());
+    }
+
+    @Test
+    void aBadTargetAndAnInterruptedThreadStartNoWait() throws Exception {
+        ResultCache cache = cache(REFRESH, CacheOptions.defaults());
+        keep(cache, "a", "u-1");
+        now.addAndGet(REFRESH.toNanos());
+        Read bad = read(cache, "a", "u-1");
+        nextCall().fail(new FireweaveException(ErrorKind.BackendUnavailable).withReply(Reply.BAD_REQUEST));
+        assertThrows(FireweaveException.class, bad::get);
+        assertEquals(List.of(0, 0), waits(cache));
+        Read interrupted = read(cache, "a", "u-1");
+        nextCall();
+        interrupted.thread.interrupt();
+        assertEquals(Reasons.STALE, interrupted.get().reason());
+        assertEquals(List.of(0, 0), waits(cache));
+    }
+
+    @Test
+    void aTooOldResultOfOneControlPointInAFailedForTarget() throws Exception {
+        ResultCache cache = cache(Duration.ZERO, CacheOptions.builder().maxAgeFor(Map.of("a", Duration.ofMinutes(1))).build());
+        keep(cache, "a", "u-1");
+        keep(cache, "b", "u-1");
+        now.addAndGet(Duration.ofMinutes(1).toNanos());
+        FutureTask<TargetResults> all = new FutureTask<>(() -> cache.evaluateAll(request("", "u-1")));
+        new Thread(all).start();
+        nextCall().fail(network());
+        TargetResults results = all.get(10, TimeUnit.SECONDS);
+        assertEquals(Reasons.STALE, results.evaluate(request("b", "u-1")).reason());
+        FireweaveException tooOld = assertThrows(FireweaveException.class, () -> results.evaluate(request("a", "u-1")));
+        assertEquals("network error; the last known result is too old", tooOld.getMessage());
+        assertEquals("network error", assertThrows(FireweaveException.class,
+                () -> results.evaluate(request("c", "u-1"))).getMessage());
+    }
+
     private static List<Integer> waits(ResultCache cache) {
         return List.of(cache.outages.size(), cache.ownWaits.size());
     }

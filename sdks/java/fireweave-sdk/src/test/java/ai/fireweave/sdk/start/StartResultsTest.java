@@ -32,6 +32,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -185,5 +186,40 @@ class StartResultsTest {
         assertTrue(e.getMessage().contains("(refreshInterval)"), e.getMessage());
         assertThrows(FireweaveException.class,
                 () -> Fw.start(remote().cache(CacheOptions.builder().maxEntries(5).build()).build()));
+    }
+
+    @Test
+    void streamAloneIsTheSameAsStreamWith30SecondsAndNotAsStreamWithZero() {
+        Fw.start(remote().stream(true).build());
+        assertDoesNotThrow(() -> Fw.start(remote().stream(true).refreshInterval(REFRESH).build()));
+        assertThrows(FireweaveException.class, () -> Fw.start(remote().stream(true).refreshInterval(Duration.ZERO).build()));
+        assertThrows(FireweaveException.class, () -> Fw.start(remote().refreshInterval(REFRESH).build()));
+    }
+
+    @Test
+    void anOldFwServerWithoutTheStreamIsOneLineAndNoFailure() throws InterruptedException {
+        Fw.start(remote().stream(true).build()); // this server answers 404 on the stream route
+        for (int n = 0; n < 1_000 && lines.isEmpty(); n++) {
+            Thread.sleep(5);
+        }
+        assertEquals(1, lines.size(), lines.toString());
+        assertTrue(lines.get(0).contains("No change stream from fw-server (HTTP 404)"), lines.get(0));
+        assertTrue(Fw.controlPoints().getBooleanValue("a", false, USER));
+        assertEquals(StartState.READY, Fw.status().state());
+        assertNull(Fw.status().lastErrorKind());
+        Fw.shutdown();
+        Fw.start(remote().stream(true).build());
+        Thread.sleep(300);
+        assertEquals(1, lines.size(), "once for the life of the process");
+    }
+
+    @Test
+    void streamWithZeroOpensNoStreamAndSaysSoOnce() {
+        Fw.start(remote().stream(true).refreshInterval(Duration.ZERO).build());
+        Fw.controlPoints().getBooleanValue("a", false, USER);
+        Fw.controlPoints().getBooleanValue("a", false, USER);
+        assertEquals(2, requests.size());
+        assertEquals(1, lines.size(), lines.toString());
+        assertTrue(lines.get(0).contains("refreshInterval of zero"), lines.get(0));
     }
 }
