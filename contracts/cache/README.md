@@ -27,6 +27,9 @@ also pass on the code before the cache.
   without case and without `_`).
 - `steps[]`: run in order.
 
+Go has plain fields in its cache options, where zero means "not set". So Go does not run the cases
+`no-entries` and `no-bytes` of `options-limits`; a negative value is a `Configuration` error there.
+
 ## Steps
 
 | `do` | Meaning |

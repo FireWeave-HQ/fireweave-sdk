@@ -135,6 +135,44 @@ describe('ResultCache', () => {
     mock.restoreAll();
   });
 
+  it('RC-15: no answer or a bad answer', async () => {
+    const decide = async (last: () => Promise<Response>) => {
+      let clock = 0;
+      mock.method(performance, 'now', () => clock);
+      let calls = 0;
+      let end: (() => Promise<Response>) | undefined;
+      const client = await initFireweave({
+        mode: 'remote',
+        apiKey: 'project-api-key_test',
+        apiUrl: 'http://127.0.0.1:3901',
+        refreshIntervalMs: 30_000,
+        fetch: async (_url, init) => {
+          calls += 1;
+          const [controlPointKey] = (JSON.parse(init!.body!) as { controlPointKeys: string[] }).controlPointKeys;
+          if (end !== undefined) return end();
+          return Response.json({ decisions: [{ controlPointKey, value: true, reason: 'STATIC', found: true }] });
+        },
+      });
+      const read = (key: string) => client.controlPoints.getBooleanDetails(key, false, { targetingKey: 'u-1' });
+      await read('a');
+      await read('b');
+      clock = 30_000;
+      end = last;
+      calls = 0;
+      assert.deepEqual([(await read('a')).reason, (await read('b')).reason], ['STALE', 'STALE']);
+      await client.shutdown();
+      mock.restoreAll();
+      return calls;
+    };
+    const closed = async (): Promise<Response> => {
+      throw new TypeError('the connection closed before the status');
+    };
+    const breaks = async (): Promise<Response> =>
+      new Response(new ReadableStream({ start: (c) => c.error(Object.assign(new Error('the body hangs'), { name: 'AbortError' })) }));
+    assert.equal(await decide(closed), 1, 'no answer: b waits for the server');
+    assert.equal(await decide(breaks), 2, 'a status came: only a waits');
+  });
+
   it('the last known result of a disabled control point is STALE too', async () => {
     let status = 200;
     const decisions = [{ controlPointKey: 'a', value: false, reason: 'DISABLED', found: true, enabled: false }];
