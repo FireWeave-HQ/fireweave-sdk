@@ -24,6 +24,8 @@ import {
   type Persistence,
 } from './identity.js';
 import { BUILD_ENV, LOOPBACK_HOSTS, STORAGE_KEYS } from './names.js';
+import { keepFresh, resolveResults, type ResultOptions } from './refresh.js';
+import { resultStore } from './result-store.js';
 import {
   firstOf,
   resolvePolicy,
@@ -35,7 +37,7 @@ import {
   type StartMode,
 } from './policy.js';
 
-export interface StartOptions {
+export interface StartOptions extends ResultOptions {
   /** Control points and their local values; import from src/fireweave/control-points.ts. */
   readonly controlPoints?: ControlPointMap;
   /** Force a mode. Without it: a key means remote; no key means local only in a dev environment. */
@@ -100,6 +102,8 @@ export interface Slot {
   log: (line: string) => void;
   readonly warned: Set<string>;
   readonly listeners: Set<(state: StartState) => void>;
+  /** For fw.onChange. Not there in a slot that a 3.1 copy of this package made. */
+  changeListeners?: Set<(keys: readonly string[]) => void>;
   detachRuntime?: (() => void) | undefined;
 }
 
@@ -157,13 +161,25 @@ export function errorOnce(s: Slot, line: string): void {
 export function setState(s: Slot, next: StartState, always = false): void {
   if (s.state === next && !always) return;
   s.state = next;
-  for (const listener of s.listeners) {
+  notify(s.listeners, next);
+}
+
+function notify<T>(listeners: Iterable<(value: T) => void>, value: T): void {
+  for (const listener of listeners) {
     try {
-      listener(next);
+      listener(value);
     } catch {
       // a listener's bug must not break the SDK
     }
   }
+}
+
+/** Run identity changes and refreshes one at a time, after start settles. */
+export function serialized<T>(task: () => Promise<T>): Promise<T> {
+  const s = slot();
+  const run = s.chain.then(() => s.ready).then(task);
+  s.chain = run.catch(() => undefined);
+  return run;
 }
 
 const fromLifecycle = (state: LifecycleState): StartState => (state === 'UNINITIALIZED' ? 'INITIALIZING' : state);
@@ -196,7 +212,7 @@ function stableJson(value: unknown): string {
   return JSON.stringify(value ?? null);
 }
 
-function fingerprintOf(config: PolicyConfig, controlPoints: ControlPointMap, deviceId: string | undefined): string {
+function fingerprintOf(config: PolicyConfig, controlPoints: ControlPointMap, deviceId: string | undefined, results: ResultOptions): string {
   return stableJson({
     mode: config.mode,
     url: config.url,
@@ -205,6 +221,8 @@ function fingerprintOf(config: PolicyConfig, controlPoints: ControlPointMap, dev
     deviceId,
     // Local values only matter in local mode.
     controlPoints: config.mode === 'local' ? toLocalControlPoints(controlPoints) : undefined,
+    // Only when set, so a 3.1 copy of this package and this one agree on the same start().
+    ...(config.mode === 'remote' ? { refreshIntervalMs: results.refreshIntervalMs || undefined, cache: results.cache } : {}),
   });
 }
 
@@ -240,6 +258,8 @@ function localLine(config: PolicyConfig, controlPoints: ControlPointMap): string
   return `[fireweave:local] Local mode (${why}). Serving ${n} control point${n === 1 ? '' : 's'} from your control-points object; nothing is sent to fw-server.`;
 }
 
+const LAST_KNOWN = 'Reads serve the last known results, or their defaults where there is none.';
+
 /**
  * Wrap the transport so faults the core folds into STALE keep their cause:
  * a 401/403 means the key was refused, a rejected fetch means fw-server was
@@ -255,7 +275,7 @@ function observedFetch(s: Slot, generation: number, base: typeof fetch, config: 
           s.problem = { reason: 'key-rejected', variable: config.keySource };
           errorOnce(
             s,
-            `[fireweave] fw-server refused the browser key from ${config.keySource} (HTTP ${response.status}). Check the key is an active browser key (fw_public_…) for this project. Reads serve their defaults.`,
+            `[fireweave] fw-server refused the browser key from ${config.keySource} (HTTP ${response.status}). Check the key is an active browser key (fw_public_…) for this project. ${LAST_KNOWN}`,
           );
         } else if (response.ok && (s.problem?.reason === 'key-rejected' || s.problem?.reason === 'unreachable')) {
           s.problem = undefined;
@@ -267,7 +287,7 @@ function observedFetch(s: Slot, generation: number, base: typeof fetch, config: 
         s.problem = { reason: 'unreachable' };
         warnOnce(
           s,
-          `[fireweave] Could not reach fw-server at ${host}: offline, an ad or tracker blocker, a firewall, or a Content-Security-Policy connect-src rule. Reads serve their defaults. A same-origin proxy set through FIREWEAVE_URL avoids most of these.`,
+          `[fireweave] Could not reach fw-server at ${host}: offline, an ad or tracker blocker, a firewall, or a Content-Security-Policy connect-src rule. ${LAST_KNOWN} A same-origin proxy set through FIREWEAVE_URL avoids most of these.`,
         );
       }
       throw err;
@@ -308,14 +328,15 @@ export function start(options: StartOptions = {}): Promise<void> {
   }
 
   const injected = injectedConfig();
+  const environment = firstOf(
+    sourced(options.environment, 'start({ environment })'),
+    sourced(injected?.environment, injected?.environmentSource ?? BUILD_ENV.environment),
+  );
   const policy = resolvePolicy({
     mode: options.mode,
     key: firstOf(sourced(options.key, 'start({ key })'), sourced(injected?.key, injected?.keySource ?? BUILD_ENV.key)),
     url: firstOf(sourced(options.url, 'start({ url })'), sourced(injected?.url, injected?.urlSource ?? BUILD_ENV.url)),
-    environment: firstOf(
-      sourced(options.environment, 'start({ environment })'),
-      sourced(injected?.environment, injected?.environmentSource ?? BUILD_ENV.environment),
-    ),
+    environment,
     channel: SDK_CHANNEL,
     keyVariable: injected !== undefined ? BUILD_ENV.key : `the browser key (start({ key }), or ${BUILD_ENV.key} through the fireweave() build plugin)`,
     environmentChecked: 'start({ environment }) and the build config',
@@ -327,7 +348,7 @@ export function start(options: StartOptions = {}): Promise<void> {
   if (policy.config.mode === 'remote' && !hasDom()) return Promise.resolve();
 
   const config = absolutize(policy.config);
-  const fingerprint = fingerprintOf(config, controlPoints, options.deviceId);
+  const fingerprint = fingerprintOf(config, controlPoints, options.deviceId, options);
   if (isActive(s.state)) {
     if (fingerprint !== s.fingerprint) {
       errorOnce(s, '[fireweave] start() was already called with a different configuration; keeping the first one. Call start() once, from src/fireweave/start.ts.');
@@ -346,6 +367,8 @@ export function start(options: StartOptions = {}): Promise<void> {
   s.appDeviceId = options.deviceId !== undefined;
   s.chain = Promise.resolve();
   for (const w of policy.warnings) warnOnce(s, w);
+  const results = resolveResults(options);
+  if (results.problems.length > 0) warnOnce(s, `[fireweave] ${results.problems.join('; ')}. The default applies.`);
 
   // Local mode stores nothing and registers nothing: the id lives for this page only.
   const identity: Identity =
@@ -372,6 +395,16 @@ export function start(options: StartOptions = {}): Promise<void> {
           ...(config.allowedHosts !== undefined ? { allowedHosts: config.allowedHosts } : {}),
           ...(base !== undefined ? { fetch: observedFetch(s, generation, base, config) } : {}),
           context: { targetingKey: s.currentKey },
+          results: {
+            maxAgeMs: results.maxAgeMs,
+            maxAgeForMs: results.maxAgeForMs,
+            store: resultStore({
+              scope: `${config.key}\n${config.url}\n${environment?.value ?? ''}`,
+              maxBytes: results.maxBytes,
+              allowed: () => s.persistence === 'localStorage',
+              log: (line) => warnOnce(s, line),
+            }),
+          },
         });
 
   s.ready = init.then(
@@ -381,9 +414,19 @@ export function start(options: StartOptions = {}): Promise<void> {
         return;
       }
       s.client = client;
-      s.detachRuntime = client.runtime.onStateChange((state) => {
-        if (s.generation === generation) setState(s, fromLifecycle(state), true);
-      });
+      const { runtime } = client;
+      const detach = [
+        runtime.onStateChange((state) => {
+          if (s.generation === generation) setState(s, fromLifecycle(state), true);
+        }),
+        runtime.onLoad(({ changed }) => {
+          if (s.generation === generation && changed.length > 0) notify(s.changeListeners ?? [], changed);
+        }),
+      ];
+      if (config.mode === 'remote' && results.refreshIntervalMs > 0) {
+        detach.push(keepFresh({ runtime, refreshIntervalMs: results.refreshIntervalMs, serialized }));
+      }
+      s.detachRuntime = () => detach.forEach((stop) => stop());
       setState(s, fromLifecycle(client.runtime.getState()));
       registerDevice(s, generation);
     },

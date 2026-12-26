@@ -32,7 +32,27 @@ export interface AdapterResolution {
 }
 
 /** Every decision the backend returned for one context, keyed by control point. */
-export type PrefetchResult = ReadonlyMap<string, AdapterResolution>;
+export interface PrefetchResult extends ReadonlyMap<string, AdapterResolution> {
+  /** The answer does not say that a missing control point does not exist (spec/result-cache.md RC-11). */
+  readonly incomplete?: boolean;
+}
+
+/** The answer about one control point, and its wall-clock time. */
+export interface StoredResult {
+  readonly resolution: AdapterResolution;
+  readonly at: number;
+  /** The last answer said nothing about this control point, so this is a last known result. */
+  readonly kept?: boolean;
+}
+
+export type StoredResults = ReadonlyMap<string, StoredResult>;
+
+/** Keeps the results of one target on the device (spec/result-cache.md RC-33). It never throws. */
+export interface ResultStore {
+  read(targetingKey: string): StoredResults | undefined;
+  write(targetingKey: string, results: StoredResults): void;
+  delete(): void;
+}
 
 export interface PrefetchOptions {
   /** Restrict the batch to these keys; omit to let the backend return all it knows. */
@@ -63,6 +83,7 @@ export interface AdapterRuntimeFeatures {
   /** Always false in the browser, structurally — see ADR-0009. */
   localEvaluation?: boolean;
   localOnly?: boolean;
+  /** @deprecated No adapter of the SDK records exposures. */
   exposureEmission?: boolean;
   sideEffectFreeReads?: boolean;
   groupAnalytics?: boolean;
@@ -91,15 +112,11 @@ export interface WebBackendAdapter {
   prefetch(context: CanonicalContext, options?: PrefetchOptions): Promise<PrefetchResult>;
   /** Register a user or device for durable targeting. Resolves rather than throws. */
   registerTarget?(targetingKey: string, options?: RegisterTargetOptions): Promise<RegisterTargetResult>;
+  /** @deprecated The SDK does not call it any more. */
   recordExposure?(exposure: Exposure): void;
+  /** @deprecated The SDK does not call it any more. */
   recordSignal?(signal: Signal): void;
-  /**
-   * Deliver queued telemetry.
-   *
-   * `beacon: true` asks for an unload-safe transport (`sendBeacon` /
-   * `keepalive`) because the page may be seconds from gone. Delivery is
-   * best-effort by definition on that path — neither transport reports failure.
-   */
+  /** For an adapter that buffers. Called before `shutdown`, and by `runtime.flush()`. */
   flush?(options?: { beacon?: boolean }): Promise<void>;
   shutdown(): Promise<void>;
   features(): AdapterRuntimeFeatures;

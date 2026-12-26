@@ -68,6 +68,9 @@ export type {
   AdapterRuntimeFeatures,
   PrefetchOptions,
   PrefetchResult,
+  ResultStore,
+  StoredResult,
+  StoredResults,
   RegisterTargetOptions,
   RegisterTargetResult,
 } from './application/ports.js';
@@ -82,7 +85,7 @@ export { FireweaveLocalWebAdapter } from './infrastructure/adapters/local.js';
 export type { FireweaveLocalWebAdapterOptions, LocalRegisteredTarget } from './infrastructure/adapters/local.js';
 
 export { FireweaveWebRuntime, DEFAULT_FLAGS_READY_TIMEOUT_MS } from './application/runtime.js';
-export type { FireweaveWebRuntimeConfig, ExpectedFlagType } from './application/runtime.js';
+export type { FireweaveWebRuntimeConfig, ExpectedFlagType, LoadOutcome, RefreshOptions, ResultsConfig } from './application/runtime.js';
 
 export { FireweaveWebClient, WebControlPointsApi } from './application/client.js';
 export type { FireweaveWebClientOptions, ExtensionResult, EvaluateOptions } from './application/client.js';
