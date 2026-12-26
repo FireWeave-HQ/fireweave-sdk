@@ -52,7 +52,7 @@ Future<void> main() async {
   await Fireweave.start(
     controlPoints: controlPoints,
     stream: true, // a change arrives in seconds, while a person sees the app
-    cache: const CacheOptions(maxAge: Duration(hours: 24)),
+    cache: const FireweaveCacheOptions(maxAge: Duration(hours: 24)),
     resultStore: PreferencesResultStore(), // a start without a network has the last results
   );
 
@@ -89,7 +89,17 @@ class PreferencesResultStore implements ResultStore {
 | `fw.setForeground(bool)` | While nobody sees the app, it loads nothing by itself and closes the stream. When it comes back, it loads if the interval is over, and with `stream` always |
 | `fw.networkAvailable()` | Loads at once if the last load failed. It needs no option |
 
-Results belong to one user. When `fw.identify` or `fw.reset` has no network, reads give the last known results of the new user if there are some, else the default. They never give those of the user before.
+```dart
+// The first load is not a change.
+final changes = fw.onChange.listen((keys) {
+  if (keys.contains('new-checkout')) setState(() {});
+});
+// in dispose(): changes.cancel();
+```
+
+Results belong to one user. While the load of `fw.identify` or `fw.reset` runs, reads still give the results of the user before. When it fails (no network), reads give the last known results of the new user if there are some, else the default. They never give those of the user before.
+
+Call `fw.reset()` while FireWeave runs: before `Fireweave.start` and after `fw.shutdown()` it does nothing, and the text in the `resultStore` stays. No other user gets it.
 
 ## Learn more
 

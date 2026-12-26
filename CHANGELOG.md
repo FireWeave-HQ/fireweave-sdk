@@ -39,6 +39,7 @@ While the calls to FireWeave succeed, an app or a server that updates from 3.1 a
 
 - Who sees it: an app in which a person signs in or out without a network.
 - When the call for the new user fails, reads give the last known results of the new user, if there are some, or else the default. Before, they gave the results of the user before. So a control point that was on for a visitor is off after a sign-in without a network, until a call succeeds.
+- Dart: after a sign-in through the core client (`fw.client!.identify`), `fw.reset()` and `fw.identify()` now load for their user. Before, they did nothing if the start profile did not know about that sign-in, and reads gave the results of the other user. This is one more call.
 
 ### Changed — the web SDK stores the last results in `localStorage`
 
