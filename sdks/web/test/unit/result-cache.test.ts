@@ -61,6 +61,35 @@ test('a hidden page loads nothing; when it is visible again it loads one time', 
   assert.equal(server.calls, 3, 'the timer runs again');
 });
 
+test('a short time away is no load: the timer goes on with the time that is left', async () => {
+  await begin({ refreshIntervalMs: MINUTE });
+  await clock.advance(20_000);
+  for (let i = 0; i < 5; i += 1) {
+    setVisible(false);
+    await clock.advance(1_000);
+    setVisible(true);
+    await settle();
+  }
+  assert.equal(server.calls, 1);
+  await clock.advance(34_999);
+  assert.equal(server.calls, 1);
+  await clock.advance(1);
+  setVisible(false);
+  setVisible(true);
+  await settle();
+  assert.equal(server.calls, 2);
+  setVisible(false);
+  await clock.advance(MINUTE);
+  setVisible(true);
+  await settle();
+  assert.equal(server.calls, 3, 'as old as the interval');
+  setVisible(false);
+  clock.now -= DAY;
+  setVisible(true);
+  await settle();
+  assert.equal(server.calls, 4, 'a clock that went back: an age below zero is old');
+});
+
 test('a page that starts hidden has no timer until a person sees it', async () => {
   setVisible(false);
   await begin({ refreshIntervalMs: MINUTE });
@@ -89,7 +118,7 @@ test('the network comes back while nobody sees the page: the load waits for the 
   await clock.advance(MINUTE);
   setVisible(false);
   window.dispatchEvent(new Event('online'));
-  await clock.advance(10 * MINUTE);
+  await clock.advance(1_000);
   assert.equal(server.calls, 2);
   setVisible(true);
   await settle();

@@ -92,6 +92,8 @@ export function keepFresh({ runtime, refreshIntervalMs, openStream, serialized }
   let visible = isVisible();
   let failed = runtime.getState() !== 'READY';
   let timer: ReturnType<typeof setTimeout> | undefined;
+  /** Wall-clock time of the last load of all control points. */
+  let loadedAt = Date.now();
   /** Loads that wait or run. */
   let loads = 0;
   /** What the messages of the stream named, until its load starts. */
@@ -112,13 +114,16 @@ export function keepFresh({ runtime, refreshIntervalMs, openStream, serialized }
       .catch(() => undefined)
       .finally(() => (loads -= 1));
   };
-  const restartTimer = (): void => {
+  const startTimer = (ms: number): void => {
     clearTimeout(timer);
-    if (refreshIntervalMs > 0) timer = setTimeout(() => load(), refreshIntervalMs);
+    if (refreshIntervalMs > 0) timer = setTimeout(() => load(), ms);
   };
-  const stopLoads = runtime.onLoad(({ ok }) => {
+  const stopLoads = runtime.onLoad(({ ok, all }) => {
     failed = !ok;
-    restartTimer();
+    // Not after a load of given keys: a lost message about another control point must have an end (RC-26).
+    if (!all) return;
+    loadedAt = Date.now();
+    startTimer(refreshIntervalMs);
   });
   const stream = openStream?.({
     onOpen() {
@@ -137,7 +142,10 @@ export function keepFresh({ runtime, refreshIntervalMs, openStream, serialized }
     if (isVisible() === visible) return;
     visible = !visible;
     if (visible) {
-      load();
+      const age = Date.now() - loadedAt;
+      // With a stream always: a message can be lost. Without one, only when the timer would have run (RC-32).
+      if (stream === undefined && age >= 0 && age < refreshIntervalMs) startTimer(refreshIntervalMs - age);
+      else load();
       isFirstOpening = true;
       stream?.open();
     } else {
@@ -146,11 +154,13 @@ export function keepFresh({ runtime, refreshIntervalMs, openStream, serialized }
     }
   };
   const onOnline = (): void => {
-    if (failed) load();
+    if (!failed) return;
+    if (visible) load();
+    else loadedAt = 0; // the load runs when the page is visible again
   };
   document.addEventListener('visibilitychange', onVisibility);
   window.addEventListener('online', onOnline);
-  restartTimer();
+  startTimer(refreshIntervalMs);
   if (visible) stream?.open();
 
   return () => {

@@ -73,6 +73,15 @@ test('a hidden page closes the stream; visible again it opens it and loads one t
   assert.equal(server.calls, 2);
 });
 
+test('with a stream, a short time away is one load too: a message can be lost', async () => {
+  await begin();
+  setVisible(false);
+  await clock.advance(SECOND);
+  setVisible(true);
+  await clock.advance(SECOND);
+  assert.deepEqual([server.calls, server.streams], [2, 2]);
+});
+
 test('visible again after a failed load: one load, also when the stream opens before its answer', async () => {
   await begin();
   server.answer = { networkError: true };

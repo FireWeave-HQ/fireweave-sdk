@@ -89,6 +89,8 @@ export interface RefreshOptions {
 /** How a load ended. */
 export interface LoadOutcome {
   readonly ok: boolean;
+  /** False for a load of given control points only. */
+  readonly all: boolean;
   /** The control points with a different value (spec/result-cache.md RC-27). */
   readonly changed: readonly string[];
 }
@@ -240,11 +242,12 @@ export class FireweaveWebRuntime {
     if (this.state === 'SHUTDOWN') return;
 
     const context = this.globalContext;
+    let only: readonly string[] | undefined;
     const settle = (next: LifecycleState, results: StoredResults): void => {
       const changed = changedKeys(this.results, results, (result) => result?.resolution.value);
       this.results = results;
       if (options.quiet !== true || next !== this.state || changed.length > 0) this.setState(next);
-      for (const listener of this.loadListeners) listener({ ok: next === 'READY', changed });
+      for (const listener of this.loadListeners) listener({ ok: next === 'READY', all: only === undefined, changed });
     };
 
     let canonical: CanonicalContext;
@@ -269,7 +272,7 @@ export class FireweaveWebRuntime {
     const TIMED_OUT = Symbol('timeout');
 
     // After a failed load all results are old, so a load of some of them asks for all.
-    const only = this.state === 'READY' && this.resultsOf === target ? options.controlPointKeys : undefined;
+    only = this.state === 'READY' && this.resultsOf === target ? options.controlPointKeys : undefined;
     const controlPointKeys = only ?? this.config.controlPointKeys;
     const prefetch = this.adapter.prefetch(canonical, controlPointKeys !== undefined ? { controlPointKeys } : undefined);
 
