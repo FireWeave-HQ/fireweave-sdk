@@ -498,6 +498,35 @@ void main() {
       expect(runtime.evaluate('a', FlagType.boolean, false).value, isFalse);
     });
 
+    test('cache.disabled: an answer for some keys does not come back after a '
+        'later load failed', () async {
+      final adapter = ManualAdapter();
+      final runtime = FireweaveRuntime(
+        adapter,
+        config: RuntimeConfig(
+          globalContext: EvaluationContext(targetingKey: 'u'),
+          results: const ResultOptions(disabled: true),
+        ),
+      );
+      Object? a() => runtime.evaluate('a', FlagType.boolean, false).value;
+      final first = runtime.refresh();
+      adapter.answer(0, {'a': true, 'b': true});
+      await first;
+      expect(a(), isTrue);
+      final some = runtime.load(only: {'a'});
+      final all = runtime.refresh();
+      adapter.fail(2);
+      await all;
+      expect(a(), isFalse);
+      adapter.answer(1, {'a': true});
+      await some;
+      expect(a(), isFalse);
+      final last = runtime.refresh();
+      adapter.answer(3, {'a': true});
+      await last;
+      expect(a(), isTrue);
+    });
+
     test('an earlier load that answers while the store is read wins over the '
         'store', () async {
       final adapter = ManualAdapter();
@@ -1021,6 +1050,24 @@ void main() {
       expect(store.text, isNull);
       expect(read(), [false, 'TARGETING_MATCH']);
       expect(log.containing('cache.maxBytes'), hasLength(1));
+    });
+
+    timed('cache.disabled stores nothing, and deletes the text of an earlier '
+        'start', (clock) async {
+      await begin(isStored: true);
+      await clock.settle();
+      expect(store.text, isNotNull);
+      await Fireweave.debugResetForTests();
+      final writes = store.writes;
+      await begin(
+        isStored: true,
+        cache: const FireweaveCacheOptions(disabled: true),
+      );
+      await refresh();
+      await clock.settle();
+      expect(store.text, isNull);
+      expect(store.writes, writes);
+      expect(read(), [true, 'TARGETING_MATCH']);
     });
 
     timed('local mode stores nothing', (clock) async {

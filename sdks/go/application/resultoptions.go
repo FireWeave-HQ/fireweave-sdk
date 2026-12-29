@@ -62,6 +62,12 @@ func resolveResultOptions(refreshInterval *time.Duration, stream bool, cache Cac
 	}
 	count("Cache.MaxEntries", &cache.MaxEntries, 10_000)
 	count("Cache.MaxBytes", &cache.MaxBytes, 10_000_000)
+	if cache.Disabled {
+		if interval != 0 {
+			problems = append(problems, "Cache.Disabled does not work with RefreshInterval or Stream, which need results in memory")
+		}
+		cache.MaxBytes = 0 // nothing fits (RC-23)
+	}
 	if len(problems) > 0 {
 		return 0, CacheOptions{}, domain.NewError(domain.KindConfiguration, "[fireweave] "+strings.Join(problems, "; ")+".", nil)
 	}

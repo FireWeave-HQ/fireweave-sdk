@@ -240,6 +240,7 @@ def start(options: Dict[str, Any], log: Callable[[str], None]) -> Any:
             max_age_for=None if ages is None else {key: ms(value) for key, value in ages.items()},
             max_entries=cache.get("maxEntries"),
             max_bytes=cache.get("maxBytes"),
+            disabled=cache.get("disabled", False),
         )
     url = "http://127.0.0.1:3901"
     return init_fireweave(mode="remote", api_key="project-api-key_test", api_url=url, log=log, **given)

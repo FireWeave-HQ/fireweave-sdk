@@ -35,6 +35,7 @@ This section says how to use the options. Their names in each language, their de
 A read gives the last known result with the reason `STALE`, for up to 24 hours. This needs no option. Where there is no last known result, the read gives your default with the reason `ERROR`.
 
 - To get your default sooner, set `cache.maxAge`, or `cache.maxAgeFor` for one control point. One minute is the shortest time.
+- To get your default at once, set `cache.disabled`. In Node, Python, Go, Java and Rust the SDK then keeps no results, as in 3.1: each read is a call, so it does not work with `refreshInterval` or `stream`. The web and Dart SDKs still read from their last load, with or without `stream`; after a failed load all reads give your defaults until a load succeeds, and no results are stored on the device. To store no ids either, use `persistence: 'memory'` on the web.
 - If fw-server rejects the key (401), a server deletes its results and gives your defaults. The web and Dart SDKs keep their results.
 - A control point that was removed does not come back: "it does not exist" is a result too.
 
@@ -81,7 +82,7 @@ The web and Dart SDKs load all control points of one user at the start, at `iden
 - **Stored results.** The web SDK keeps the last results in `localStorage` (not with `persistence: 'memory'`), and Dart in the `resultStore` that you give it. An app that starts without a network then has them. See [privacy.md](privacy.md#13-what-the-web-start-profile-stores-in-the-browser).
 - **Results belong to one person.** If `identify` or `reset` has no network, reads give the last known results of the new user, or your defaults. They never give the results of the user before.
 
-These options belong to `start()`. In the web and Dart SDKs `initFireweave()` has no timer and no stream; its `results` option sets only how long last known results are used and where they are stored.
+These options belong to `start()`. In the web and Dart SDKs `initFireweave()` has no timer and no stream; its `results` option sets only how long last known results are used, where they are stored, and with `disabled` that they are not used.
 
 ### When there is no stream
 

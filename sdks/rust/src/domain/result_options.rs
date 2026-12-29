@@ -58,6 +58,7 @@ impl ResultOptions {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct CacheOptions {
+    disabled: bool,
     max_age: Option<Duration>,
     max_age_for: BTreeMap<String, Duration>,
     max_entries: Option<usize>,
@@ -65,6 +66,13 @@ pub struct CacheOptions {
 }
 
 impl CacheOptions {
+    /// Keep no results: each read is a call, and after a failed call it gives
+    /// your default. Not with `refresh_interval` or `stream`. Default false.
+    pub fn with_disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+
     /// How long a result is used after a failed call. Default 24 hours, or
     /// two `refresh_interval` if that is more; 1 minute to 30 days, and more
     /// than `refresh_interval`.
@@ -159,6 +167,12 @@ impl ResultOptions {
                     .into(),
             );
         }
+        if cache.disabled && !refresh_interval.is_zero() {
+            problems.push(
+                "cache.disabled does not work with refresh_interval or stream, which need results in memory"
+                    .into(),
+            );
+        }
         for (name, value) in [
             ("max_entries", cache.max_entries),
             ("max_bytes", cache.max_bytes),
@@ -176,7 +190,11 @@ impl ResultOptions {
             max_age: cache.max_age.unwrap_or(DAY.max(2 * refresh_interval)),
             max_age_for: cache.max_age_for.clone(),
             max_entries: cache.max_entries.unwrap_or(10_000),
-            max_bytes: cache.max_bytes.unwrap_or(10_000_000),
+            // Zero: nothing fits (RC-23).
+            max_bytes: match cache.disabled {
+                true => 0,
+                false => cache.max_bytes.unwrap_or(10_000_000),
+            },
         })
     }
 }
@@ -190,10 +208,12 @@ impl ResultOptions {
             refresh_interval: Some(limits.refresh_interval),
             stream: self.stream,
             cache: CacheOptions {
+                disabled: self.cache.disabled,
                 max_age: Some(limits.max_age),
                 max_age_for: limits.max_age_for,
                 max_entries: Some(limits.max_entries),
-                max_bytes: Some(limits.max_bytes),
+                // `disabled` makes it zero, which is no valid option.
+                max_bytes: Some(limits.max_bytes.max(1)),
             },
         })
     }

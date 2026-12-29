@@ -245,6 +245,8 @@ describe('start(): results and forTarget', () => {
   it('SP-20: other result options are a conflict; the defaults written out are not', () => {
     start({ key: KEY, env: {}, log, fetch });
     assert.doesNotThrow(() => start({ key: KEY, env: {}, log, refreshIntervalMs: 0 }));
+    start({ key: KEY, env: {}, log, cache: { disabled: false } });
+    assert.throws(() => start({ key: KEY, env: {}, log, cache: { disabled: true } }), /different configuration/);
     assert.throws(() => start({ key: KEY, env: {}, log, refreshIntervalMs: 30_000 }), /different configuration/);
   });
 

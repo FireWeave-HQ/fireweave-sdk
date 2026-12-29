@@ -83,7 +83,7 @@ Note that the stub serves **its own fixture control points** (`fw-bool-on`, …,
 
 ## Results in memory and your tests
 
-- **A failed call after a good one gives the good value**, with the reason `STALE`. A test that expects the default after a fault must use a user that was not read before, or a new client: the memory of a client starts empty.
+- **A failed call after a good one gives the good value**, with the reason `STALE`. A test that expects the default after a fault must use a user that was not read before, a new client, or `cache.disabled`: the memory of a client starts empty.
 - **`refreshInterval` is 30 seconds at least**, so a test cannot wait for it. Leave it out in tests: then each read is a call, and a change in the test server arrives at once. To test with a `refreshInterval`, use `stream: true` and announce the change with `POST /_test/stream`.
 - **Fakes in TypeScript.** A fake that is typed by the value (`const fake: typeof fw`) needs every function of `fw`, also `controlPoints.forTarget` on a server and `onChange` on the web. Use the types `FireweaveStart` (server) and `FireweaveWebStart` (web) for a fake that has only the functions of 3.1.
 - **`forTarget` works offline**: in local mode and with the `InMemoryAdapter` it answers from your local values. A `BackendAdapter` of your own must have the function for all control points (`resolveAll` in Node). Without it the reads give your defaults with `UnsupportedCapability`.

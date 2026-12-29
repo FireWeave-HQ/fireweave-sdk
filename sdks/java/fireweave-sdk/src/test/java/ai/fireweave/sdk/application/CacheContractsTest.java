@@ -138,7 +138,7 @@ class CacheContractsTest {
             b.stream(options.path("stream").asBoolean());
             if (options.has("cache")) {
                 JsonNode cache = options.get("cache");
-                CacheOptions.Builder limits = CacheOptions.builder();
+                CacheOptions.Builder limits = CacheOptions.builder().disabled(cache.path("disabled").asBoolean());
                 if (cache.has("maxAgeMs")) {
                     limits.maxAge(ms(cache.get("maxAgeMs")));
                 }

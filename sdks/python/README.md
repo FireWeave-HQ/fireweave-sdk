@@ -80,6 +80,7 @@ max_items = cp.get_number_value("max-items", 20)
 | `cache.max_age_for` | The same for one control point | none | 1 minute to 30 days |
 | `cache.max_entries` | How many results stay in memory: one for each user (with the attributes) and control point | 10,000: about 50 users with 200 control points | 1 or more |
 | `cache.max_bytes` | The size of these results, in bytes | 10,000,000 | 1 or more |
+| `cache.disabled` | Keep no results. Each read is a call, and after a failed call it gives your default. Not with `refresh_interval` or `stream` | `False` | |
 
 A value outside its limits raises `ConfigurationError` at start. After a fork each child process has its own empty memory and opens its own stream at its first read.
 

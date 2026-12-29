@@ -187,6 +187,9 @@ public final class Fireweave {
                 problems.add("cache.maxAgeFor(\"" + key + "\") must be 1 minute to 30 days");
             }
         });
+        if (cache.disabled() && !refresh.isZero()) {
+            problems.add("cache.disabled does not work with refreshInterval or stream, which need results in memory");
+        }
         if (cache.maxEntries() != null && cache.maxEntries() < 1) {
             problems.add("cache.maxEntries must be 1 or more");
         }

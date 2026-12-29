@@ -14,12 +14,14 @@ public final class CacheOptions {
 
     private static final CacheOptions DEFAULTS = builder().build();
 
+    private final boolean disabled;
     private final Duration maxAge;
     private final Map<String, Duration> maxAgeFor;
     private final Integer maxEntries;
     private final Long maxBytes;
 
     private CacheOptions(Builder b) {
+        this.disabled = b.disabled;
         this.maxAge = b.maxAge;
         // Sorted, so the same options have the same text. A null key is refused at start.
         Map<String, Duration> sorted = new TreeMap<>(Comparator.nullsFirst(Comparator.naturalOrder()));
@@ -35,6 +37,10 @@ public final class CacheOptions {
 
     public static Builder builder() {
         return new Builder();
+    }
+
+    public boolean disabled() {
+        return disabled;
     }
 
     /** Null when not set. */
@@ -59,17 +65,27 @@ public final class CacheOptions {
 
     @Override
     public String toString() {
-        return "CacheOptions{maxAge=" + maxAge + ", maxAgeFor=" + maxAgeFor
+        return "CacheOptions{disabled=" + disabled + ", maxAge=" + maxAge + ", maxAgeFor=" + maxAgeFor
                 + ", maxEntries=" + maxEntries + ", maxBytes=" + maxBytes + "}";
     }
 
     public static final class Builder {
+        private boolean disabled;
         private Duration maxAge;
         private Map<String, Duration> maxAgeFor = Collections.emptyMap();
         private Integer maxEntries;
         private Long maxBytes;
 
         private Builder() {
+        }
+
+        /**
+         * Keep no results: each read is a call, and after a failed call it gives your default. Not
+         * with a refresh interval or the stream. Default false.
+         */
+        public Builder disabled(boolean disabled) {
+            this.disabled = disabled;
+            return this;
         }
 
         /**

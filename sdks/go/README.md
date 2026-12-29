@@ -91,6 +91,7 @@ maxItems := cp.GetNumberValue("max-items", 20)
 | `Cache.MaxAgeFor` | The same for one control point | none | 1 minute to 30 days |
 | `Cache.MaxEntries` | How many results stay in memory: one for each user (with the attributes) and control point | 10,000: about 50 users with 200 control points | 1 or more |
 | `Cache.MaxBytes` | The size of these results, in bytes | 10,000,000 | 1 or more |
+| `Cache.Disabled` | Keep no results. Each read is a call, and after a failed call it gives your default. Not with `RefreshInterval` or `Stream` | `false` | |
 
 In `CacheOptions` a zero field means its default. A value outside its limits is a `Configuration` error of `Init`. If the context of `ForTarget` ends before the answer, the reads give the last known results or your defaults.
 

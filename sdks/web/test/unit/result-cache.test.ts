@@ -446,6 +446,45 @@ test('reset() of a visitor who is not signed in changes nothing, as in 3.1', asy
   assert.notEqual(localStorage.getItem(RECORD), null);
 });
 
+test('cache.disabled stores nothing, and deletes the record of an earlier visit', async () => {
+  await begin();
+  assert.notEqual(localStorage.getItem(RECORD), null);
+  await reload({ cache: { disabled: true } });
+  assert.equal(localStorage.getItem(RECORD), null);
+  await fw.client()!.runtime.refresh();
+  assert.equal(localStorage.getItem(RECORD), null);
+  assert.deepEqual(a(), [true, 'TARGETING_MATCH']);
+});
+
+test('cache.disabled: a sign-out deletes the record that another tab wrote', async () => {
+  await begin();
+  const record = localStorage.getItem(RECORD)!;
+  await reload({ cache: { disabled: true } });
+  await fw.identify('user-1');
+  localStorage.setItem(RECORD, record);
+  await fw.reset();
+  assert.equal(localStorage.getItem(RECORD), null);
+});
+
+test('cache.disabled: an answer for some keys does not come back after a later load failed', async () => {
+  await begin({ cache: { disabled: true } });
+  const { runtime } = fw.client()!;
+  let release!: () => void;
+  server.gate = new Promise((resolve) => (release = resolve));
+  const older = runtime.refresh({ controlPointKeys: ['a'] });
+  await settle();
+  server.gate = undefined;
+  server.answer = offline;
+  await runtime.refresh();
+  assert.deepEqual(a(), [false, 'ERROR', 'Network']);
+  server.answer = { decisions: { a: true, b: 'x' } };
+  release();
+  await older;
+  assert.deepEqual(a(), [false, 'ERROR', 'Network']);
+  await runtime.refresh();
+  assert.deepEqual(a(), [true, 'TARGETING_MATCH']);
+});
+
 test("persistence 'memory' writes no results, and deletes them when it comes later", async () => {
   await begin({ persistence: 'memory' });
   assert.equal(localStorage.length, 0);
@@ -620,7 +659,7 @@ test('start() two times: the new options count only when they are set', async ()
   const fingerprint = () => ((globalThis as Record<symbol, unknown>)[Symbol.for('@fireweaveai/web-sdk/start')] as { fingerprint: string }).fingerprint;
   await begin();
   assert.doesNotMatch(fingerprint(), /refresh|cache/);
-  await begin({ refreshIntervalMs: 0 });
+  await begin({ refreshIntervalMs: 0, cache: { disabled: false } });
   assert.equal(errors.length, 0);
   await begin({ refreshIntervalMs: MINUTE });
   assert.equal(errors.filter((line) => line.includes('different configuration')).length, 1);

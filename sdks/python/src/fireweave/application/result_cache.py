@@ -111,7 +111,8 @@ class ResultCache:
         )
         self._max_age_for_s = {key: age.total_seconds() for key, age in (limits.max_age_for or {}).items()}
         self._max_entries = limits.max_entries or _DEFAULT_MAX_ENTRIES
-        self._max_bytes = limits.max_bytes or _DEFAULT_MAX_BYTES
+        # 0: nothing fits (RC-23).
+        self._max_bytes = 0 if limits.disabled else limits.max_bytes or _DEFAULT_MAX_BYTES
         self._stream: Optional[_Stream] = None
         #: Called in a forked child too: the runtime has a lock of its own.
         self.on_fork: Callable[[], None] = lambda: None

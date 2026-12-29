@@ -95,7 +95,7 @@ export class ResultCache {
     this.maxAgeForMs = new Map(Object.entries(options.cache?.maxAgeForMs ?? {}));
     this.maxAgeMs = options.cache?.maxAgeMs ?? Math.max(DEFAULT_MAX_AGE_MS, 2 * this.refreshIntervalMs);
     this.maxEntries = options.cache?.maxEntries ?? DEFAULT_MAX_ENTRIES;
-    this.maxBytes = options.cache?.maxBytes ?? DEFAULT_MAX_BYTES;
+    this.maxBytes = options.cache?.disabled === true ? 0 : (options.cache?.maxBytes ?? DEFAULT_MAX_BYTES); // 0: nothing fits (RC-23)
   }
 
   async resolve(controlPointKey: string, context: CanonicalContext, options: ResolveOptions = {}): Promise<AdapterResolution> {

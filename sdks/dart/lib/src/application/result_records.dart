@@ -70,8 +70,13 @@ class ResultRecords {
   /// The write that did not start yet. A newer one takes its place.
   _Write? _waiting;
 
-  void _enqueue(Future<void> Function() step) {
-    _queues[_store] = (_queues[_store] ?? Future<void>.value())
+  void _enqueue(Future<void> Function() step) => _enqueueOn(_store, step);
+
+  /// Deletes the record that an earlier start left in [store].
+  static void deleteFrom(ResultStore store) => _enqueueOn(store, store.delete);
+
+  static void _enqueueOn(ResultStore store, Future<void> Function() step) {
+    _queues[store] = (_queues[store] ?? Future<void>.value())
         .then((_) => step())
         .then((_) {}, onError: (Object _) {});
   }

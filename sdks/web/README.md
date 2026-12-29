@@ -63,6 +63,7 @@ const unsubscribe = fw.onChange((keys) => {
 | `cache.maxAgeMs` | How long the last known results are used after a failed load | 24 hours, or two refresh intervals if that is more | 1 minute to 30 days, and more than the refresh interval |
 | `cache.maxAgeForMs` | The same for one control point | none | 1 minute to 30 days |
 | `cache.maxBytes` | The largest record in `localStorage`, in bytes. Larger results stay in memory only | 1,000,000 | 1 or more |
+| `cache.disabled` | After a failed load reads give your default, not the last known results, and no results are stored in `localStorage` | `false` | |
 
 A value outside its limits is one log line, and the default applies.
 

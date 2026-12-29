@@ -78,7 +78,8 @@ until they are older than `maxAge` (24 hours or more by default), and the next s
 them. Switching every read to its default on one 429, 5xx or network blip would roll every user
 back at once; that is a worse outcome than serving decisions that are a little old, and it is
 exactly what `STALE` exists to report. Only a control point with no earlier success, or with a last
-known result that is too old, falls back to defaults with `ERROR`. In a server SDK a 401 deletes the results. The
+known result that is too old, falls back to defaults with `ERROR`. In a server SDK a 401 deletes the results.
+With `cache.disabled` an SDK keeps none, and a failed call gives the default (RC-35). The
 rules, the options and the limits are in [`result-cache.md`](./result-cache.md).
 
 **Why a return rather than an exception.** These calls sit in request and render paths. If

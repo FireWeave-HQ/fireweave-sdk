@@ -87,6 +87,7 @@ let max_items = cp.get_number_value("max-items", 20.0);
 | `with_max_age_for` | The same for one control point | none | 1 minute to 30 days |
 | `with_max_entries` | How many results stay in memory: one for each user (with the attributes) and control point | 10,000: about 50 users with 200 control points | 1 or more |
 | `with_max_bytes` | The size of these results, in bytes | 10,000,000 | 1 or more |
+| `with_disabled` | Keep no results. Each read is a call, and after a failed call it gives your default. Not with `with_refresh_interval` or `with_stream` | `false` | |
 
 The first two are functions of `ResultOptions`, the others of `CacheOptions`. A value outside its limits is a `Configuration` error at start. The SDK needs `ureq` 3.5 or later.
 

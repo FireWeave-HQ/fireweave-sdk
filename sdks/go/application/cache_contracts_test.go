@@ -70,6 +70,7 @@ type cacheCase struct {
 		RefreshIntervalMs *int `json:"refreshIntervalMs"`
 		Stream            bool `json:"stream"`
 		Cache             struct {
+			Disabled    bool           `json:"disabled"`
 			MaxAgeMs    int            `json:"maxAgeMs"`
 			MaxAgeForMs map[string]int `json:"maxAgeForMs"`
 			MaxEntries  int            `json:"maxEntries"`
@@ -237,7 +238,7 @@ func (c cacheCase) options() Options {
 		o.RefreshInterval = &interval
 	}
 	cache := c.Options.Cache
-	o.Cache = CacheOptions{MaxAge: millis(cache.MaxAgeMs), MaxEntries: cache.MaxEntries, MaxBytes: cache.MaxBytes}
+	o.Cache = CacheOptions{Disabled: cache.Disabled, MaxAge: millis(cache.MaxAgeMs), MaxEntries: cache.MaxEntries, MaxBytes: cache.MaxBytes}
 	for key, ms := range cache.MaxAgeForMs {
 		if o.Cache.MaxAgeFor == nil {
 			o.Cache.MaxAgeFor = map[string]time.Duration{}

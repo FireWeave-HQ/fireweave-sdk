@@ -58,6 +58,7 @@
           "type": "object",
           "additionalProperties": false,
           "properties": {
+            "disabled": { "type": "boolean" },
             "maxAgeMs": { "type": "integer" },
             "maxAgeForMs": { "type": "object", "additionalProperties": { "type": "integer" } },
             "maxEntries": { "type": "integer" },

@@ -4,7 +4,16 @@ library;
 /// How long last known results are used when a call to fw-server fails, and
 /// how much of them is stored. A value that is not set has its default.
 final class FireweaveCacheOptions {
-  const FireweaveCacheOptions({this.maxAge, this.maxAgeFor, this.maxBytes});
+  const FireweaveCacheOptions({
+    this.disabled = false,
+    this.maxAge,
+    this.maxAgeFor,
+    this.maxBytes,
+  });
+
+  /// After a failed call reads give your default, not the last known results,
+  /// and nothing goes to the `resultStore`. Default `false`.
+  final bool disabled;
 
   /// How long a result is used after a failed call: 1 minute to 30 days, and
   /// more than `refreshInterval`. Default 24 hours, or two `refreshInterval`
@@ -25,6 +34,7 @@ final class ResolvedResults {
   const ResolvedResults({
     required this.refreshInterval,
     required this.stream,
+    required this.disabled,
     required this.maxAge,
     required this.maxAgeFor,
     required this.maxBytes,
@@ -35,6 +45,7 @@ final class ResolvedResults {
   /// Zero or less: no timer.
   final Duration refreshInterval;
   final bool stream;
+  final bool disabled;
   final Duration maxAge;
   final Map<String, Duration> maxAgeFor;
   final int maxBytes;
@@ -90,11 +101,13 @@ ResolvedResults resolveResults({
   return ResolvedResults(
     refreshInterval: refreshInterval,
     stream: stream,
+    disabled: cache?.disabled ?? false,
     maxAge: maxAge ?? (twoIntervals > _day ? twoIntervals : _day),
     maxAgeFor: maxAgeFor,
     maxBytes: maxBytes,
     signature: <String>[
       if (stream) 'stream',
+      if (cache?.disabled ?? false) 'cacheDisabled',
       if (cache?.maxAge != null) 'maxAge=${cache?.maxAge}',
       for (final key in keys) 'maxAgeFor[$key]=${cache?.maxAgeFor?[key]}',
       if (cache?.maxBytes != null) 'maxBytes=${cache?.maxBytes}',

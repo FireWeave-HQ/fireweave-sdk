@@ -74,6 +74,7 @@ const maxItems = cp.getNumberValue('max-items', 20);
 | `cache.maxAgeForMs` | The same for one control point | none | 1 minute to 30 days |
 | `cache.maxEntries` | How many results stay in memory: one for each user (with the attributes) and control point | 10,000: about 50 users with 200 control points | 1 or more |
 | `cache.maxBytes` | The size of these results, in bytes | 10,000,000 | 1 or more |
+| `cache.disabled` | Keep no results. Each read is a call, and after a failed call it gives your default. Not with `refreshIntervalMs` or `stream` | `false` | |
 
 A value outside its limits is a `Configuration` error at start.
 

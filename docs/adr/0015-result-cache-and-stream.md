@@ -28,10 +28,11 @@ gives the last known one when a call fails.
 Option 2, chosen by the owner on 2026-12-26. The rules are in
 [`spec/result-cache.md`](../../spec/result-cache.md); its section 1 is the compatibility promise.
 
-- New options: `refreshInterval`, `stream`, `cache` (`maxAge`, `maxAgeFor`, `maxEntries`, `maxBytes`). New
+- New options: `refreshInterval`, `stream`, `cache` (`maxAge`, `maxAgeFor`, `maxEntries`, `maxBytes`, `disabled`). New
   functions: `forTarget` in the server SDKs, `onChange` in the client SDKs.
 - One change without an option: a failed call gives the last known result (`STALE`) for 24 hours. This is
-  the permanent decision of the platform's ADR-051, and it only acts when a call fails.
+  the permanent decision of the platform's ADR-051, and it only acts when a call fails. A customer can turn
+  it off with `cache.disabled` (owner, 2026-12-29): then a failed call gives the default of the code.
 - A second change without an option: an object value gets its missing first-level fields from the default of
   the read, so new code that reads a new field works before a person sets it. No project has a json value
   yet, so no result of an existing app changes.
@@ -53,7 +54,7 @@ Option 2, chosen by the owner on 2026-12-26. The rules are in
   each read. A customer who sets `refreshInterval` accepts results of that age, or adds `stream`.
 - A server process holds results of end users in memory: at most 10,000 results or 10 MB by default.
 - During an outage a control point that was "on" stays "on" for a user who read it before, for at most
-  `maxAge`. A customer who needs the default earlier sets `maxAge` or `maxAgeFor`.
+  `maxAge`. A customer who needs the default earlier sets `maxAge` or `maxAgeFor`, or at once `disabled`.
 - Attributes are part of a result's identity. An attribute that is different in each request (a request
   id, a time) makes one result for each request, so the cache does not help and fills up.
 - An open stream is one connection for each process. fw-server refuses it for an organization that is not

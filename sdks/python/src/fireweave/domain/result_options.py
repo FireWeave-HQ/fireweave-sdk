@@ -33,6 +33,9 @@ class CacheOptions:
     max_entries: Optional[int] = None
     #: Size of the results. Default 10,000,000.
     max_bytes: Optional[int] = None
+    #: Keep no results: each read is a call, and after a failed call it gives your default.
+    #: Not with ``refresh_interval`` or ``stream``.
+    disabled: bool = False
 
 
 @dataclass(frozen=True)
@@ -88,6 +91,10 @@ def validate_result_options(options: Mapping[str, Any]) -> Validated[ResultOptio
         check_count("cache.max_bytes", cache.max_bytes)
 
     interval = given if given is not None else SHORTEST_REFRESH if stream else timedelta(0)
+    if not isinstance(cache.disabled, bool):
+        problems.append("cache.disabled must be True or False")
+    elif cache.disabled and interval:
+        problems.append("cache.disabled does not work with refresh_interval or stream, which need results in memory")
     if not problems and cache.max_age is not None and interval >= cache.max_age:
         problems.append(
             "cache.max_age must be more than refresh_interval, or a result is too old at its first failed refresh"

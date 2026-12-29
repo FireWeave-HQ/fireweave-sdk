@@ -53,7 +53,12 @@ class ResultOptions {
     this.maxAge = const Duration(hours: 24),
     this.maxAgeFor = const <String, Duration>{},
     this.records,
+    this.disabled = false,
   });
+
+  /// After a failed prefetch reads give the default (RC-35). Give no [records]
+  /// with it.
+  final bool disabled;
 
   final Duration maxAge;
 
@@ -464,7 +469,12 @@ class FireweaveRuntime {
           return const <String>{};
         }
         before = _results;
-        if (load < _answered) {
+        // RC-35: a load that started later failed.
+        final isLate =
+            _resultOptions.disabled &&
+            only != null &&
+            _state != LifecycleState.ready;
+        if (load < _answered || isLate) {
           break;
         }
         _results = _merge(
@@ -473,6 +483,10 @@ class FireweaveRuntime {
           only: only,
           load: load,
         );
+        if (_resultOptions.disabled) {
+          _results = Map<String, KnownResult>.of(_results)
+            ..removeWhere((_, known) => known.isKept);
+        }
         _resultsOf = target;
         _hasNothing = false;
         if (only == null) {
@@ -500,7 +514,7 @@ class FireweaveRuntime {
     FireweaveError error, {
     required bool isCeiling,
   }) async {
-    if (_resultsOf != target) {
+    if (_resultsOf != target || _resultOptions.disabled) {
       if (_resultsOf != null) {
         // Now, and not after the store answered: they are of another target.
         _results = const <String, KnownResult>{};

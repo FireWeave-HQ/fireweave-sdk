@@ -70,6 +70,7 @@ The customer sets them at start. Names follow each language (`refreshIntervalMs`
 | --- | --- | --- | --- |
 | `refreshInterval` | how long a result is new | see RC-2. With `stream`: 30 seconds on a server, 5 minutes in an app | 30 seconds to 24 hours, or `0` |
 | `stream` | one connection that announces each change (section 8) | off | |
+| `cache.disabled` | the SDK keeps no last known results (RC-35) | off | in a server SDK not with a `refreshInterval` or `stream` |
 | `cache.maxAge` | how long a result is used after a failed call | 24 hours, or two `refreshInterval` if that is more | 1 minute to 30 days, and more than `refreshInterval` |
 | `cache.maxAgeFor` | another `maxAge` for one control point | none | those of `maxAge` |
 | `cache.maxEntries` | number of results in memory; server SDKs only | 10,000: about 50 users with 200 control points each (the list of a `forTarget` call is one more entry) | 1 or more |
@@ -82,6 +83,18 @@ The customer sets them at start. Names follow each language (`refreshIntervalMs`
   the default `maxAge`. The default is never too short: it is the larger of 24 hours and two
   `refreshInterval`, so an app that already has an interval of 25 hours (RC-7) starts as before. `maxAgeFor` can be shorter than `refreshInterval`: a result that is
   still new is given without a look at `maxAge` or `maxAgeFor`.
+
+- **[RC-35]** With `cache.disabled` a failed call gives the default with `ERROR` and the kind of the failed call.
+  The other `cache` options have no effect.
+  - A server SDK keeps nothing: each read is one call, as in 3.1. With a `refreshInterval` above `0`, also the one
+    that `stream` sets (ST-10), it is a `Configuration` error, because both need results in memory. The result of a `forTarget`
+    call belongs to its caller and stays as it is.
+  - A client SDK still reads from its last load. A failed load deletes all results of the target, also when it
+    asked for some keys, so `onChange` names them, and an answer for some keys that comes
+    after it counts for nothing; a result that an answer says nothing about (RC-11) goes too.
+    The next load that succeeds brings them back. The SDK stores no results on the device, and a start deletes the
+    record of an earlier one. `refreshInterval` and `stream` work as always. When the first load of the app
+    fails, a read gives what 3.1 gives (RC-25).
 
 With `stream` in an app the timer is there for a message that got lost: without it the app would keep the
 old result without an end.

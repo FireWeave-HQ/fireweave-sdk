@@ -153,7 +153,8 @@ final class ResultCache {
                 ? options.maxAge().toNanos() : Math.max(DEFAULT_MAX_AGE.toNanos(), 2 * refreshNanos);
         this.maxAgeFor = options.maxAgeFor();
         this.maxEntries = options.maxEntries() != null ? options.maxEntries() : DEFAULT_MAX_ENTRIES;
-        this.maxBytes = options.maxBytes() != null ? options.maxBytes() : DEFAULT_MAX_BYTES;
+        long limit = options.maxBytes() != null ? options.maxBytes() : DEFAULT_MAX_BYTES;
+        this.maxBytes = options.disabled() ? 0 : limit; // 0: nothing fits (RC-23)
     }
 
     /** One control point. Answers and throws like {@link BackendAdapter#evaluate}. */

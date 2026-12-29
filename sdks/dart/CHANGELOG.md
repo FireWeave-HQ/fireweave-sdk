@@ -15,7 +15,8 @@ Added:
   changed control points. Off by default. An own `transport` must also implement `StreamTransport`.
 - `refreshInterval` in an app: load all control points again at this interval. Default: no timer,
   as before. On a server it stays as it is, 30 seconds by default.
-- `cache` (`FireweaveCacheOptions`): how long last known results are used after a failed call.
+- `cache` (`FireweaveCacheOptions`): how long last known results are used after a failed call. With
+  `disabled: true` a failed call gives your defaults, and nothing goes to the `resultStore`.
 - `resultStore` (`ResultStore`): keeps the last results on the device, for a start without a network.
 - `fw.onChange`: the keys of the control points whose value changed.
 - `fw.setForeground(bool)` and `fw.networkAvailable()`: the app says what only Flutter knows.

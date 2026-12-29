@@ -6,6 +6,8 @@
 import type { ChangeStream, ChangeStreamOptions, FireweaveWebRuntime } from '../index.js';
 
 export interface ResultCacheOptions {
+  /** After a failed load reads give your default, not the last known results, and no results are stored in localStorage. Default false. */
+  readonly disabled?: boolean;
   /** How long a result is used after a failed load. Default 24 hours, or two `refreshIntervalMs` if that is more; 1 minute to 30 days, and more than `refreshIntervalMs`. */
   readonly maxAgeMs?: number;
   /** Another `maxAgeMs` for single control points, by key. */
@@ -34,6 +36,7 @@ export interface ResultOptions {
 export interface ResolvedResults {
   readonly refreshIntervalMs: number;
   readonly stream: boolean;
+  readonly disabled: boolean;
   readonly maxAgeMs: number;
   readonly maxAgeForMs: ReadonlyMap<string, number>;
   readonly maxBytes: number;
@@ -55,6 +58,7 @@ export function resolveResults(options: ResultOptions): ResolvedResults {
   const stream = options.stream === true;
   if (options.stream !== undefined && typeof options.stream !== 'boolean') problems.push('stream must be true or false');
   const cache = options.cache ?? {};
+  if (cache.disabled !== undefined && typeof cache.disabled !== 'boolean') problems.push('cache.disabled must be true or false');
   const refreshIntervalMs =
     options.refreshIntervalMs === 0 ? 0 : (within('refreshIntervalMs (if not 0)', options.refreshIntervalMs, MINUTE / 2, DAY) ?? (stream ? 5 * MINUTE : 0));
   let maxAgeMs = within('cache.maxAgeMs', cache.maxAgeMs, MINUTE, 30 * DAY);
@@ -70,6 +74,7 @@ export function resolveResults(options: ResultOptions): ResolvedResults {
   return {
     refreshIntervalMs,
     stream,
+    disabled: cache.disabled === true,
     maxAgeMs: maxAgeMs ?? Math.max(DAY, 2 * refreshIntervalMs),
     maxAgeForMs,
     maxBytes: within('cache.maxBytes', cache.maxBytes, 1, Number.MAX_SAFE_INTEGER) ?? 1_000_000,

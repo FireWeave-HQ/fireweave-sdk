@@ -336,6 +336,11 @@ class StartCore {
     if (startConfig.mode == Mode.local) {
       emit(_localLine(startConfig));
     }
+    if (results.disabled &&
+        resultStore != null &&
+        startConfig.mode == Mode.remote) {
+      ResultRecords.deleteFrom(resultStore);
+    }
     setState(StartState.starting);
     ready = _boot(
       gen,
@@ -343,7 +348,7 @@ class StartCore {
       targetingKey,
       transport,
       results,
-      resultStore == null
+      resultStore == null || results.disabled
           ? null
           : ResultRecords(
               resultStore,
@@ -408,6 +413,7 @@ class StartCore {
               maxAge: results.maxAge,
               maxAgeFor: results.maxAgeFor,
               records: records,
+              disabled: results.disabled,
             ),
           ),
         );

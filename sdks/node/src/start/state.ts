@@ -149,10 +149,10 @@ export function warnOnce(s: Slot, line: string): void {
 }
 
 /** Only what differs from the defaults: a copy of this package without these options must compute the same signature. */
-const resultOptions = ({ refreshIntervalMs, stream, cache }: ResultOptions): ResultOptions => ({
+const resultOptions = ({ refreshIntervalMs, stream, cache: { disabled, ...limits } = {} }: ResultOptions): ResultOptions => ({
   ...(refreshIntervalMs !== undefined && (refreshIntervalMs !== 0 || stream === true) ? { refreshIntervalMs } : {}),
   ...(stream === true ? { stream } : {}),
-  ...(cache !== undefined ? { cache } : {}),
+  ...(disabled === true || Object.keys(limits).length > 0 ? { cache: { ...limits, ...(disabled === true ? { disabled } : {}) } } : {}),
 });
 
 const signatureOf = (r: ResolvedStart, options: StartOptions): string =>

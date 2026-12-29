@@ -33,6 +33,7 @@ While the calls to FireWeave succeed, an app or a server that updates from 3.1 a
 - Who sees it: every server, and every app that is offline for more than a day.
 - When a call fails (no answer, a timeout, an error status, the HTML page of a proxy, an answer without a result for this control point), a read gives the last known result of this user and control point with the reason `STALE`. Before, a server gave the default of your code, so a short outage moved every user back at once. Without an earlier result the read gives the default with `ERROR`, as before.
 - After 24 hours (or two `refreshInterval`, if that is more) the read gives the default with `ERROR`. Before, web and Dart gave the old result without an end. `cache.maxAge` and `cache.maxAgeFor` set another time, 1 minute or more.
+- `cache.disabled` turns this off: a failed call gives the default of your code at once. Node, Python, Go, Java and Rust then keep no results, as in 3.1, and refuse to start with `refreshInterval` or `stream`. Web and Dart store no results on the device, and after a failed load all reads give the defaults until a load succeeds.
 - Two answers are different on a server. After a 401 (fw-server rejects the key) it deletes all its results and gives the defaults. A 400 (a user or an attribute that is not valid) gives the default for that read.
 
 ### Changed — results belong to one person (web, Dart)

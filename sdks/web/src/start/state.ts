@@ -90,6 +90,8 @@ export interface Slot {
   config?: PolicyConfig | undefined;
   controlPoints: ControlPointMap;
   persistence: Persistence;
+  /** `cache.disabled`: this page has no store that deletes the record of another tab. */
+  storesNoResults?: boolean | undefined;
   appDeviceId: boolean;
   identity?: Identity | undefined;
   /** The key the current decisions were prefetched under. */
@@ -343,10 +345,12 @@ export function start(options: StartOptions = {}): Promise<void> {
 
   const config = absolutize(policy.config);
   const results = resolveResults(options);
+  const { disabled, ...limits } = options.cache ?? {};
   const fingerprint = fingerprintOf(config, controlPoints, options.deviceId, {
     refreshIntervalMs: results.refreshIntervalMs > 0 || results.stream ? results.refreshIntervalMs : undefined,
     stream: results.stream || undefined,
-    cache: options.cache,
+    cache: Object.keys(limits).length > 0 ? limits : undefined,
+    cacheDisabled: disabled || undefined,
   });
   if (isActive(s.state)) {
     if (fingerprint !== s.fingerprint) {
@@ -363,6 +367,7 @@ export function start(options: StartOptions = {}): Promise<void> {
   s.problem = undefined;
   s.client = undefined;
   s.persistence = options.persistence === 'memory' ? 'memory' : 'localStorage';
+  s.storesNoResults = results.disabled;
   s.appDeviceId = options.deviceId !== undefined;
   s.chain = Promise.resolve();
   for (const w of policy.warnings) warnOnce(s, w);
@@ -377,7 +382,7 @@ export function start(options: StartOptions = {}): Promise<void> {
   s.currentKey = identity.user ?? identity.deviceId;
   s.storedUser = identity.user;
   // An earlier visit with 'localStorage' can have left one.
-  if (config.mode === 'remote' && s.persistence === 'memory') removeItem(STORAGE_KEYS.results);
+  if (config.mode === 'remote' && (s.persistence === 'memory' || results.disabled)) removeItem(STORAGE_KEYS.results);
   if (config.mode === 'local') s.log(localLine(config, controlPoints));
   setState(s, 'INITIALIZING');
 
@@ -399,12 +404,16 @@ export function start(options: StartOptions = {}): Promise<void> {
           results: {
             maxAgeMs: results.maxAgeMs,
             maxAgeForMs: results.maxAgeForMs,
-            store: resultStore({
-              scope: `${config.key}\n${config.url}\n${environment?.value ?? ''}`,
-              maxBytes: results.maxBytes,
-              isAllowed: () => ownsStorage(s),
-              log: (line) => logOnce(s, line),
-            }),
+            ...(results.disabled
+              ? { disabled: true }
+              : {
+                  store: resultStore({
+                    scope: `${config.key}\n${config.url}\n${environment?.value ?? ''}`,
+                    maxBytes: results.maxBytes,
+                    isAllowed: () => ownsStorage(s),
+                    log: (line) => logOnce(s, line),
+                  }),
+                }),
           },
         });
 
@@ -524,7 +533,7 @@ export function setPersistenceFor(mode: Persistence): void {
 export function rememberUser(s: Slot, user: string | undefined): void {
   if (s.config?.mode !== 'remote' || s.persistence !== 'localStorage') return;
   // Another tab signed in somebody else: that record is not of this user, and the store does not touch it.
-  if (!ownsStorage(s)) removeItem(STORAGE_KEYS.results);
+  if (s.storesNoResults === true || !ownsStorage(s)) removeItem(STORAGE_KEYS.results);
   s.storedUser = user;
   if (user === undefined) removeItem(STORAGE_KEYS.identity);
   else writeItem(STORAGE_KEYS.identity, user);

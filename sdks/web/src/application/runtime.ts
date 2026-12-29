@@ -71,6 +71,8 @@ export const DEFAULT_FLAGS_READY_TIMEOUT_MS = 5_000;
 const DEFAULT_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 
 export interface ResultsConfig {
+  /** After a failed load reads give the default (RC-35). Give no `store` with it. Default false. */
+  readonly disabled?: boolean;
   /** How long a result is used after a failed load. Default 24 hours. */
   readonly maxAgeMs?: number;
   /** Another `maxAgeMs` for single control points, by key. */
@@ -301,7 +303,7 @@ export class FireweaveWebRuntime {
     const failed = (error: FireweaveError): void => {
       if (load < this.answered) return settle(this.state, this.results);
       this.loadError = error;
-      const known = lastKnown();
+      const known = this.config.results?.disabled === true ? undefined : lastKnown();
       this.hasNothing ||= known === undefined && this.resultsOf !== undefined;
       if (known !== undefined) this.resultsOf = target;
       settle('STALE', known ?? new Map());
@@ -334,9 +336,11 @@ export class FireweaveWebRuntime {
         return;
       }
 
-      if (load < this.answered) return settle(this.state, this.results);
+      const isLate = this.config.results?.disabled === true && only !== undefined && this.state !== 'READY'; // RC-35: a later load failed
+      if (load < this.answered || isLate) return settle(this.state, this.results);
       const known = this.resultsOf === target || result.incomplete === true ? lastKnown() : undefined;
-      const results = mergeAnswer(known, { results: result, only, load });
+      let results = mergeAnswer(known, { results: result, only, load });
+      if (this.config.results?.disabled === true) results = new Map([...results].filter(([, { kept }]) => kept !== true));
       this.resultsOf = target;
       this.hasNothing = false;
       if (only === undefined) this.answered = load;

@@ -295,7 +295,7 @@ fn result_options(options: &Value) -> Option<ResultOptions> {
         out = out.with_refresh_interval(millis(interval)?);
     }
     let given = &options["cache"];
-    let mut cache = CacheOptions::default();
+    let mut cache = CacheOptions::default().with_disabled(given["disabled"] == true);
     if let Some(age) = given.get("maxAgeMs") {
         cache = cache.with_max_age(millis(age)?);
     }

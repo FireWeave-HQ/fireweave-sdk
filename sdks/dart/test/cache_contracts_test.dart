@@ -53,6 +53,7 @@ app.FireweaveCacheOptions? _cache(Json options) {
   return cache == null
       ? null
       : app.FireweaveCacheOptions(
+          disabled: cache['disabled'] as bool? ?? false,
           maxAge: _ms(cache['maxAgeMs']),
           maxAgeFor: (cache['maxAgeForMs'] as Json?)?.map(
             (key, value) => MapEntry(key, _ms(value)!),

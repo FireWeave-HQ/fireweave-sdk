@@ -5,6 +5,9 @@ import "time"
 // CacheOptions sets the limits of the results in memory, which reads use when
 // a call fails (spec/result-cache.md section 2). A zero field is not set.
 type CacheOptions struct {
+	// Disabled keeps no results: each read is a call, and after a failed call it
+	// gives your default. Not with RefreshInterval or Stream.
+	Disabled bool
 	// MaxAge is how long a result is used after a failed call. Default 24
 	// hours, or two RefreshInterval if that is more; 1 minute to 30 days, and
 	// more than RefreshInterval.
