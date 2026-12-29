@@ -19,7 +19,8 @@ also pass on the code before the cache.
   Swift run the client fixtures with their app profile, and with their server profile and its own default
   of 30 seconds, except `client-unchanged-3.1`, `client-stream-timer`, `client-interval-and-max-age`
   (a `Configuration` error there) and the case `the-first-try-fails` of `client-stream-reopen` (their
-  timer loads during its 3 minutes).
+  timer loads during its 3 minutes). Swift does not implement this document yet and does not run this suite, so
+  its client fixtures say `skipped-with-documented-limitation`.
 - `cases[]`: each case runs against a new SDK with its own `options` (canonical names, times in
   milliseconds; the runner uses the names and types of its language).
 - `random`: the number (0 to 1) that every random time of the case uses. The runner replaces the

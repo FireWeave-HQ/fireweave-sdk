@@ -64,7 +64,7 @@
     "go": "not-applicable",
     "java": "not-applicable",
     "rust": "not-applicable",
-    "swift": "pass",
+    "swift": "skipped-with-documented-limitation",
     "dart": "pass"
   },
   "limitations": {
@@ -73,6 +73,7 @@
     "python": "client fixture; this SDK keeps the results of many targets and has no timer",
     "go": "client fixture; this SDK keeps the results of many targets and has no timer",
     "java": "client fixture; this SDK keeps the results of many targets and has no timer",
-    "rust": "client fixture; this SDK keeps the results of many targets and has no timer"
+    "rust": "client fixture; this SDK keeps the results of many targets and has no timer",
+    "swift": "not built yet: Swift keeps the behaviour of 3.1 and does not run this suite"
   }
 }
