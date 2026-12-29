@@ -23,8 +23,8 @@ export interface ResultOptions {
   /**
    * Keep one connection to fw-server that announces each change, so a result
    * is asked again about 1 second after its change. Default false. It also sets
-   * `refreshIntervalMs` to 30 seconds, if you do not. While a stream is open, a Node process can still exit
-   * by itself; on Bun and Deno it stays until `shutdown()`.
+   * `refreshIntervalMs` to 30 seconds, if you do not. An open stream keeps the process alive until
+   * `shutdown()`; only with `start()` on Node can the process still exit by itself.
    */
   readonly stream?: boolean;
   /** The limits of the results in memory, which reads use when a call fails. */

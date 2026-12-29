@@ -81,7 +81,7 @@ The web and Dart SDKs load all control points of one user at the start, at `iden
 - **Stored results.** The web SDK keeps the last results in `localStorage` (not with `persistence: 'memory'`), and Dart in the `resultStore` that you give it. An app that starts without a network then has them. See [privacy.md](privacy.md#13-what-the-web-start-profile-stores-in-the-browser).
 - **Results belong to one person.** If `identify` or `reset` has no network, reads give the last known results of the new user, or your defaults. They never give the results of the user before.
 
-These options belong to `start()`. In the web and Dart SDKs `initFireweave()` does not have them.
+These options belong to `start()`. In the web and Dart SDKs `initFireweave()` has no timer and no stream; its `results` option sets only how long last known results are used and where they are stored.
 
 ### When there is no stream
 
