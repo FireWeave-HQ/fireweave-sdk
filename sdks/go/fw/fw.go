@@ -25,7 +25,8 @@ func Client() *fireweave.Client { return permanent }
 
 // ControlPoints is the core's control point namespace on Client(): the same
 // nine read methods with the same signatures (Evaluate, GetBooleanValue,
-// GetStringValue, GetNumberValue, GetObjectValue and the four *Details).
+// GetStringValue, GetNumberValue, GetObjectValue and the four *Details), and
+// ForTarget.
 //
 //	if fw.ControlPoints().GetBooleanValue("new-checkout", false, fw.For(user.ID)) { … }
 //

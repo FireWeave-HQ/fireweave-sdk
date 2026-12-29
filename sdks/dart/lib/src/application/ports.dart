@@ -15,6 +15,8 @@
 /// mode-blind.
 library;
 
+import 'dart:collection';
+
 import '../domain/context.dart';
 import '../domain/decision.dart';
 import '../domain/errors.dart';
@@ -24,6 +26,32 @@ import '../domain/types.dart';
 /// Every decision the backend returned for one context, keyed by control
 /// point.
 typedef PrefetchResult = Map<String, AdapterResolution>;
+
+/// An answer that says nothing about some control points: no list of
+/// decisions, a quota limit, or a key that was asked and is missing. Their last
+/// known results stay (`spec/result-cache.md` RC-11).
+class PartialPrefetch extends MapView<String, AdapterResolution> {
+  PartialPrefetch(super.map, {required this.isUnanswered});
+
+  final bool Function(String controlPointKey) isUnanswered;
+}
+
+/// Keeps the last results on the device, so an app that starts without a
+/// network gives last known results (`spec/result-cache.md` RC-33). The package
+/// ships none; a Flutter app can back one with `shared_preferences` in a few
+/// lines. Every call may throw or never answer.
+///
+/// The text contains no key and no `targetingKey`. Store it as it is, under one
+/// name. Use one object for the life of the app: its writes and deletes run in
+/// their order, those of two objects do not.
+abstract interface class ResultStore {
+  /// The stored text, or `null` when none is stored.
+  Future<String?> read();
+
+  Future<void> write(String results);
+
+  Future<void> delete();
+}
 
 /// Sink for the `[fireweave:local]` `registerTarget` trace line. Injectable
 /// so tests assert the call without capturing stdout, and so a host that
@@ -176,6 +204,34 @@ abstract interface class HttpTransport {
     required String body,
     required Duration timeout,
   });
+}
+
+/// Opens the change stream (`spec/result-cache.md` section 8): one response
+/// whose text arrives over minutes. An [HttpTransport] that an app injects can
+/// implement it too; without it there is no stream, and everything else works.
+abstract interface class StreamTransport {
+  /// Sends a `POST` and gives the text of the answer in pieces of any length,
+  /// as they arrive, without a limit of the total time. An answer that is not a
+  /// 200 with the content type `text/event-stream` is a [StreamRefused] error.
+  /// Cancelling the subscription closes the connection.
+  Stream<String> open(
+    Uri url, {
+    required Map<String, String> headers,
+    required String body,
+  });
+}
+
+/// The answer to a stream request was not a stream.
+class StreamRefused implements Exception {
+  const StreamRefused(this.statusCode, {this.body = ''});
+
+  final int statusCode;
+
+  /// The body of a 503, which says why.
+  final String body;
+
+  @override
+  String toString() => 'StreamRefused($statusCode)';
 }
 
 /// Protocol every Fireweave backend adapter implements.

@@ -12,6 +12,7 @@ library;
 
 import 'package:fireweave/fireweave.dart';
 
+import 'cache_options.dart';
 import 'channel.dart';
 import 'client_defines.dart';
 import 'core.dart';
@@ -140,6 +141,9 @@ PolicyResult resolveClientStart({
   ),
 );
 
+/// A browser runs a timer of more than 2^31 ms at once.
+const Duration _longestTimer = Duration(days: 24);
+
 /// Start the client profile. [defines] is the compile-time define map;
 /// tests hand in their own, since defines cannot be set at run time.
 Future<void> startClient({
@@ -152,6 +156,10 @@ Future<void> startClient({
   DeviceIdStore? deviceIdStore,
   HttpTransport? transport,
   LogSink? log,
+  Duration? refreshInterval,
+  bool stream = false,
+  FireweaveCacheOptions? cache,
+  ResultStore? resultStore,
   Map<String, String> defines = compiledDefines,
 }) {
   final core = clientCore;
@@ -194,7 +202,23 @@ Future<void> startClient({
       return core.fail(StartProblem(reason, variable: variable), message);
     case PolicyOk(:final config):
       final deviceIdOption = sourced(deviceId, 'deviceId')?.value;
-      final signature = startSignature(config, deviceIdOption);
+      // With a stream: a message can get lost.
+      var interval =
+          refreshInterval ??
+          (stream ? const Duration(minutes: 5) : Duration.zero);
+      if (interval > _longestTimer) {
+        interval = _longestTimer;
+      }
+      final results = resolveResults(
+        refreshInterval: interval,
+        stream: stream,
+        cache: cache,
+        defaultMaxBytes: 1000000,
+      );
+      final signature = startSignature(config, deviceIdOption, <String>[
+        'refreshInterval=$interval',
+        ...results.signature,
+      ]);
       if (core.isActive) {
         if (signature != core.signature) {
           core.warnOnce(
@@ -205,11 +229,19 @@ Future<void> startClient({
         }
         return core.ready;
       }
+      if (results.problems.isNotEmpty) {
+        core.warnOnce(
+          '[fireweave] ${results.problems.join('; ')}. The default applies.',
+        );
+      }
       core.store = deviceIdStore;
       return core.begin(
         config,
         signature,
         transport: transport,
+        results: results,
+        resultStore: resultStore,
+        environment: environment ?? defines[environmentVariable],
         targetingKey: () async {
           final id = await _loadDeviceId(
             core,
@@ -253,8 +285,19 @@ abstract final class Fireweave {
   ///
   /// [deviceId] is an app-supplied anonymous key (used verbatim, not
   /// stored); without it the profile uses [deviceIdStore], else an in-memory
-  /// `dev_<uuid>` id for this run. [transport] and [log] are not part of the
-  /// configuration check.
+  /// `dev_<uuid>` id for this run. [transport], [log] and the two stores are
+  /// not part of the configuration check.
+  ///
+  /// With [refreshInterval] the app loads all control points again at this
+  /// interval (at most 24 days), while a person can see it: call
+  /// `fw.setForeground` when that changes. Without it there is no timer. With
+  /// [stream] it also keeps one connection to fw-server that announces each
+  /// change, and loads the changed control points; [refreshInterval] is then 5
+  /// minutes by default, and [Duration.zero] means messages only. When a
+  /// load fails, reads serve the last known results of this target with reason
+  /// `STALE`; [cache] says for how long. With [resultStore] an app that starts
+  /// without a network has them too. A wrong value in [cache] is one log line,
+  /// and its default applies.
   static Future<void> start({
     Map<String, LocalControlPoint>? controlPoints,
     Mode? mode,
@@ -265,6 +308,10 @@ abstract final class Fireweave {
     DeviceIdStore? deviceIdStore,
     HttpTransport? transport,
     LogSink? log,
+    Duration? refreshInterval,
+    bool stream = false,
+    FireweaveCacheOptions? cache,
+    ResultStore? resultStore,
   }) => startClient(
     controlPoints: controlPoints,
     mode: mode,
@@ -275,6 +322,10 @@ abstract final class Fireweave {
     deviceIdStore: deviceIdStore,
     transport: transport,
     log: log,
+    refreshInterval: refreshInterval,
+    stream: stream,
+    cache: cache,
+    resultStore: resultStore,
   );
 
   /// Flush and close (`fw.shutdown()`). A later start begins fresh.
@@ -353,6 +404,11 @@ final class FireweaveClientStart {
         }
         final id = core.deviceId;
         if (id != null) {
+          if (id == core.currentKey) {
+            // Nobody signed in during this run, but the store can have the
+            // results of a person from the run before.
+            core.client?.runtime.forgetOtherResults();
+          }
           await core.switchTo(id);
         }
       });
@@ -368,7 +424,24 @@ final class FireweaveClientStart {
   Future<void> get ready => clientCore.ready;
 
   /// Every state change, including the re-prefetch after identify or reset.
+  /// Also each background load that gives a different result.
   Stream<StartState> get changes => clientCore.changes;
+
+  /// The keys of the control points whose value is different after a load. Not
+  /// after the first one: [ready] says that.
+  Stream<Set<String>> get onChange => clientCore.changedKeys;
+
+  /// Say if a person can see the app: call it from
+  /// `AppLifecycleListener(onShow: …, onHide: …)`. While nobody can, the app
+  /// loads nothing by itself and closes the stream; when it comes back, it
+  /// loads if its `refreshInterval` is over, and with `stream` always. Without
+  /// these options it does nothing.
+  void setForeground(bool isForeground) =>
+      clientCore.setForeground(isForeground);
+
+  /// Say that the network is back (for example from `connectivity_plus`): when
+  /// the last load failed, the app loads at once. Else it does nothing.
+  void networkAvailable() => clientCore.networkAvailable();
 
   /// What start decided and how it went. Never the key.
   FireweaveStatus get status => clientCore.status();

@@ -1,0 +1,87 @@
+{
+  "schemaVersion": 1,
+  "id": "client-interval-and-max-age",
+  "suite": "cache",
+  "description": "A refreshInterval that is not less than maxAge is one log line in an app, and the default maxAge applies.",
+  "rules": [
+    "RC-30"
+  ],
+  "profile": "client",
+  "provisional": false,
+  "cases": [
+    {
+      "name": "two-hours-and-one-hour",
+      "options": {
+        "refreshIntervalMs": 7200000,
+        "cache": {
+          "maxAgeMs": 3600000
+        }
+      },
+      "steps": [
+        {
+          "do": "answer",
+          "status": 200,
+          "decisions": {
+            "a": true
+          }
+        },
+        {
+          "do": "load",
+          "context": {
+            "targetingKey": "u-1"
+          },
+          "expect": {
+            "calls": 1
+          }
+        },
+        {
+          "do": "advance",
+          "ms": 0,
+          "expect": {
+            "logLines": 1
+          }
+        },
+        {
+          "do": "answer",
+          "status": 500
+        },
+        {
+          "do": "advance",
+          "ms": 7200000,
+          "expect": {
+            "calls": 1
+          }
+        },
+        {
+          "do": "read",
+          "key": "a",
+          "type": "boolean",
+          "default": false,
+          "expect": {
+            "value": true,
+            "reason": "STALE",
+            "calls": 0
+          }
+        }
+      ]
+    }
+  ],
+  "compatibility": {
+    "node": "not-applicable",
+    "web": "pass",
+    "python": "not-applicable",
+    "go": "not-applicable",
+    "java": "not-applicable",
+    "rust": "not-applicable",
+    "swift": "skipped-with-documented-limitation",
+    "dart": "pass"
+  },
+  "limitations": {
+    "node": "client fixture; this SDK keeps the results of many targets and has no timer",
+    "python": "client fixture; this SDK keeps the results of many targets and has no timer",
+    "go": "client fixture; this SDK keeps the results of many targets and has no timer",
+    "java": "client fixture; this SDK keeps the results of many targets and has no timer",
+    "rust": "client fixture; this SDK keeps the results of many targets and has no timer",
+    "swift": "not built yet: Swift keeps the behaviour of 3.1 and does not run this suite"
+  }
+}

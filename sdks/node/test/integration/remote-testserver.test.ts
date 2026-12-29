@@ -1,6 +1,6 @@
 /**
  * Integration: FireweaveRemoteAdapter against the Fireweave-protocol stub
- * (test-server /v1/control-points/evaluate + /v1/capture).
+ * (test-server /v1/control-points/evaluate).
  */
 import assert from 'node:assert/strict';
 import { describe, it, before, after } from 'node:test';
@@ -55,25 +55,6 @@ describe('FireweaveRemoteAdapter ↔ test-server', () => {
     assert.equal(theme, 'dark');
 
     await client.shutdown();
-  });
-
-  it('captures exposures via /v1/capture', async () => {
-    const adapter = new FireweaveRemoteAdapter({
-      apiUrl: server.url,
-      apiKey,
-    });
-    await adapter.initialize();
-    adapter.recordExposure({
-      targetingKey: 'user-integration-2',
-      controlPointKey: 'fw-bool-on',
-      value: true,
-    });
-    await adapter.flush();
-
-    const res = await fetch(`${server.url}/_test/events`);
-    const body = (await res.json()) as { fwEvents: Array<{ type: string; controlPointKey: string }> };
-    assert.ok(body.fwEvents.some((e) => e.type === 'exposure' && e.controlPointKey === 'fw-bool-on'));
-    await adapter.shutdown();
   });
 
   it('rejects missing auth', async () => {

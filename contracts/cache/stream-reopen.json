@@ -1,0 +1,238 @@
+{
+  "schemaVersion": 1,
+  "id": "stream-reopen",
+  "suite": "cache",
+  "description": "An ended stream opens again after a random time from 0 to 20 seconds, and all results are then asked again.",
+  "rules": [
+    "ST-4",
+    "ST-5",
+    "ST-6"
+  ],
+  "profile": "server",
+  "provisional": false,
+  "cases": [
+    {
+      "name": "the-server-ends-it",
+      "options": {
+        "refreshIntervalMs": 3600000,
+        "stream": true
+      },
+      "random": 0.5,
+      "steps": [
+        {
+          "do": "answer",
+          "status": 200,
+          "decisions": {
+            "a": true
+          }
+        },
+        {
+          "do": "advance",
+          "ms": 0,
+          "expect": {
+            "calls": 0,
+            "streams": 1,
+            "logLines": 0
+          }
+        },
+        {
+          "do": "read",
+          "key": "a",
+          "type": "boolean",
+          "default": false,
+          "context": {
+            "targetingKey": "u-1"
+          },
+          "expect": {
+            "value": true,
+            "reason": "TARGETING_MATCH",
+            "calls": 1
+          }
+        },
+        {
+          "do": "advance",
+          "ms": 20000
+        },
+        {
+          "do": "stream-heartbeat"
+        },
+        {
+          "do": "advance",
+          "ms": 10000
+        },
+        {
+          "do": "answer",
+          "status": 200,
+          "decisions": {
+            "a": false
+          }
+        },
+        {
+          "do": "stream-end"
+        },
+        {
+          "do": "advance",
+          "ms": 9999,
+          "expect": {
+            "streams": 0
+          }
+        },
+        {
+          "do": "read",
+          "key": "a",
+          "type": "boolean",
+          "default": false,
+          "context": {
+            "targetingKey": "u-1"
+          },
+          "expect": {
+            "value": true,
+            "reason": "TARGETING_MATCH",
+            "calls": 0
+          }
+        },
+        {
+          "do": "advance",
+          "ms": 1,
+          "expect": {
+            "streams": 1,
+            "logLines": 0
+          }
+        },
+        {
+          "do": "read",
+          "key": "a",
+          "type": "boolean",
+          "default": true,
+          "context": {
+            "targetingKey": "u-1"
+          },
+          "expect": {
+            "value": false,
+            "reason": "TARGETING_MATCH",
+            "calls": 1
+          }
+        },
+        {
+          "do": "read",
+          "key": "a",
+          "type": "boolean",
+          "default": true,
+          "context": {
+            "targetingKey": "u-1"
+          },
+          "expect": {
+            "value": false,
+            "reason": "TARGETING_MATCH",
+            "calls": 0
+          }
+        }
+      ]
+    },
+    {
+      "name": "30-seconds-without-a-byte",
+      "options": {
+        "refreshIntervalMs": 3600000,
+        "stream": true
+      },
+      "random": 0.5,
+      "steps": [
+        {
+          "do": "advance",
+          "ms": 0,
+          "expect": {
+            "calls": 0,
+            "streams": 1,
+            "logLines": 0
+          }
+        },
+        {
+          "do": "advance",
+          "ms": 29999,
+          "expect": {
+            "streams": 0
+          }
+        },
+        {
+          "do": "advance",
+          "ms": 1,
+          "expect": {
+            "streams": 0
+          }
+        },
+        {
+          "do": "advance",
+          "ms": 9999,
+          "expect": {
+            "streams": 0
+          }
+        },
+        {
+          "do": "advance",
+          "ms": 1,
+          "expect": {
+            "streams": 1
+          }
+        }
+      ]
+    },
+    {
+      "name": "a-heartbeat-keeps-it-open",
+      "options": {
+        "refreshIntervalMs": 3600000,
+        "stream": true
+      },
+      "random": 0,
+      "steps": [
+        {
+          "do": "advance",
+          "ms": 0,
+          "expect": {
+            "calls": 0,
+            "streams": 1,
+            "logLines": 0
+          }
+        },
+        {
+          "do": "advance",
+          "ms": 15000
+        },
+        {
+          "do": "stream-heartbeat"
+        },
+        {
+          "do": "advance",
+          "ms": 29999,
+          "expect": {
+            "streams": 0
+          }
+        },
+        {
+          "do": "stream-heartbeat"
+        },
+        {
+          "do": "advance",
+          "ms": 20000,
+          "expect": {
+            "streams": 0
+          }
+        }
+      ]
+    }
+  ],
+  "compatibility": {
+    "node": "pass",
+    "web": "not-applicable",
+    "python": "pass",
+    "go": "pass",
+    "java": "pass",
+    "rust": "pass",
+    "swift": "not-applicable",
+    "dart": "not-applicable"
+  },
+  "limitations": {
+    "web": "server fixture; this SDK keeps the results of one target",
+    "swift": "server fixture; this SDK keeps the results of one target",
+    "dart": "server fixture; this SDK keeps the results of one target"
+  }
+}

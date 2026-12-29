@@ -16,18 +16,21 @@ import {
   initFireweave,
   isFireweaveError,
   stableStringify,
+  validateResultOptions,
   type FireweaveClient,
   type FireweaveErrorKind,
   type FireweaveRemoteAdapterOptions,
   type InitFireweaveOptions,
+  type JsonValue,
+  type ResultOptions,
 } from '../index.js';
 import { SDK_CHANNEL, SDK_VERSION } from './build-info.js';
-import { envFromBag, processEnv, type EnvReader } from './env.js';
+import { envFromBag, letProcessExit, processEnv, type EnvReader } from './env.js';
 import { toLocalControlPoints, type ControlPointMap } from './control-points.js';
 import { deriveInstanceKey, type InstanceKey } from './instance.js';
 import { resolveStart, type ResolvedStart, type SdkChannel, type StartMode } from './resolve.js';
 
-export interface StartOptions {
+export interface StartOptions extends ResultOptions {
   /** Control points and their local values; import from src/fireweave/control-points.ts. */
   readonly controlPoints?: ControlPointMap;
   /** Force a mode. Without it: a key means remote; no key means local only in a dev environment. */
@@ -145,16 +148,23 @@ export function warnOnce(s: Slot, line: string): void {
   s.log(line);
 }
 
-const signatureOf = (r: ResolvedStart, instanceId: string | undefined): string =>
+/** Only what differs from the defaults: a copy of this package without these options must compute the same signature. */
+const resultOptions = ({ refreshIntervalMs, stream, cache: { disabled, ...limits } = {} }: ResultOptions): ResultOptions => ({
+  ...(refreshIntervalMs !== undefined && (refreshIntervalMs !== 0 || stream === true) ? { refreshIntervalMs } : {}),
+  ...(stream === true ? { stream } : {}),
+  ...(disabled === true || Object.keys(limits).length > 0 ? { cache: { ...limits, ...(disabled === true ? { disabled } : {}) } } : {}),
+});
+
+const signatureOf = (r: ResolvedStart, options: StartOptions): string =>
   stableStringify({
     mode: r.mode,
     url: r.url ?? null,
     key: r.key ?? null,
     allowedHosts: r.allowedHosts !== undefined ? [...r.allowedHosts] : null,
-    instanceId: instanceId ?? null,
+    instanceId: options.instanceId ?? null,
     // Seeds only matter in local mode; remote ignores them, so an env-only
     // implicit start followed by start({ controlPoints }) under a key is not a conflict.
-    ...(r.mode === 'local' ? { controlPoints: toLocalControlPoints(r.controlPoints) } : {}),
+    ...(r.mode === 'local' ? { controlPoints: toLocalControlPoints(r.controlPoints) } : (resultOptions(options) as Record<string, JsonValue>)),
   });
 
 function localLine(r: ResolvedStart): string {
@@ -176,6 +186,8 @@ function kindForStatus(status: number): FireweaveErrorKind | undefined {
   return 'BackendUnavailable';
 }
 
+const LAST_KNOWN = 'Reads serve the last known results, or their defaults where there is none';
+
 /**
  * SP-27: a refused key, a rate limit or an unreachable fw-server is logged
  * once per group for the life of the process and kept as lastErrorKind, so a
@@ -195,15 +207,15 @@ function observeFailure(s: Slot, token: Slot['ready'], r: ResolvedStart, kind: F
       break;
     case 'Authorization':
       group = 'key-rejected-403';
-      line = `[fireweave] fw-server at ${host} refused the key from ${r.keySource} for this project or environment (HTTP 403). Reads serve their defaults; this is not a rollout at 0%.`;
+      line = `[fireweave] fw-server at ${host} refused the key from ${r.keySource} for this project or environment (HTTP 403). ${LAST_KNOWN}; this is not a rollout at 0%.`;
       break;
     case 'RateLimited':
       group = 'rate-limited';
-      line = `[fireweave] fw-server at ${host} rate-limited the key from ${r.keySource} (HTTP 429). Reads serve their defaults until a request succeeds.`;
+      line = `[fireweave] fw-server at ${host} rate-limited the key from ${r.keySource} (HTTP 429). ${LAST_KNOWN} until a request succeeds.`;
       break;
     default:
       group = 'unreachable';
-      line = `[fireweave] Could not reach fw-server at ${host} (endpoint from ${r.urlSource ?? 'the SDK channel'}; ${detail}): offline, a firewall, or the wrong endpoint. Reads serve their defaults until a request succeeds.`;
+      line = `[fireweave] Could not reach fw-server at ${host} (endpoint from ${r.urlSource ?? 'the SDK channel'}; ${detail}): offline, a firewall, or the wrong endpoint. ${LAST_KNOWN} until a request succeeds.`;
   }
   if (s.diagnosed.has(group)) return;
   s.diagnosed.add(group);
@@ -218,6 +230,8 @@ function observeFailure(s: Slot, token: Slot['ready'], r: ResolvedStart, kind: F
 function observedTransport(s: Slot, token: Slot['ready'], r: ResolvedStart, base: Transport | undefined): Transport {
   return async (url, init) => {
     const call = base ?? (globalThis.fetch as unknown as Transport);
+    // Without a stream reads work as before, so its failures are not SP-27 failures.
+    if (url.endsWith('/v1/control-points/stream')) return call(url, init);
     let response: Awaited<ReturnType<Transport>>;
     try {
       response = await call(url, init);
@@ -243,6 +257,8 @@ function initOptions(r: ResolvedStart, options: StartOptions, s: Slot, token: Sl
     apiUrl: r.url as string,
     ...(r.allowedHosts !== undefined ? { allowedHosts: r.allowedHosts } : {}),
     fetch: observedTransport(s, token, r, options.fetch),
+    ...resultOptions(options),
+    log: (line) => warnOnce(s, line),
   };
 }
 
@@ -261,7 +277,9 @@ export function startWith(options: StartOptions, implicit: boolean): void {
 
   const read = options.env !== undefined ? envFromBag(options.env) : processEnv();
   const resolved = resolveStart(options, read, { version: SDK_VERSION, channel: SDK_CHANNEL });
-  const signature = signatureOf(resolved, options.instanceId);
+  const results = validateResultOptions(options);
+  if (!results.ok) throw results.error;
+  const signature = signatureOf(resolved, results.value);
 
   if (s.state === 'starting' || s.state === 'ready') {
     if (signature === s.signature) return;
@@ -290,8 +308,9 @@ export function startWith(options: StartOptions, implicit: boolean): void {
   for (const w of resolved.warnings) warnOnce(s, w);
   if (resolved.mode === 'local') s.log(localLine(resolved));
 
+  if (options.stream === true) letProcessExit('/v1/control-points/stream');
   const ready = s.ready;
-  const pending = initFireweave(initOptions(resolved, options, s, ready)).then(
+  const pending = initFireweave(initOptions(resolved, results.value, s, ready)).then(
     (client) => {
       if (s.ready !== ready) return undefined; // superseded by shutdown/restart
       s.state = 'ready';

@@ -9,7 +9,7 @@ use crate::domain::decision::Decision;
 use crate::domain::errors::{ErrorKind, FireweaveError};
 use crate::domain::types::{FlagType, JsonValue};
 
-use super::ports::{EvaluateOptions, RegisterTargetOptions, RegisterTargetResult};
+use super::ports::{EvaluateOptions, RegisterTargetOptions, RegisterTargetResult, TargetResults};
 use super::runtime::FireweaveRuntime;
 
 /// Result of [`FireweaveClient::invoke_capability`].
@@ -47,6 +47,27 @@ pub struct ControlPointsNamespace {
 }
 
 impl ControlPointsNamespace {
+    /// Read many control points of one target with one call. Never fails:
+    /// after a failed call the reads give the last known results, or the
+    /// defaults.
+    ///
+    /// ```
+    /// use fireweave::{init_fireweave, EvaluationContext, InitOptions};
+    ///
+    /// let client = init_fireweave(InitOptions::local()).unwrap();
+    /// let user = EvaluationContext::new().with_targeting_key("user-1");
+    /// let target = client.control_points.for_target(&user);
+    /// assert!(!target.get_boolean_value("new-checkout", false));
+    /// assert_eq!(target.get_number_value("max-items", 20.0), 20.0);
+    /// client.shutdown();
+    /// ```
+    pub fn for_target(&self, context: &EvaluationContext) -> TargetControlPoints {
+        TargetControlPoints {
+            results: self.runtime.read_target(context),
+            runtime: Arc::clone(&self.runtime),
+        }
+    }
+
     /// Evaluate a flag to a canonical [`Decision`] — the general form the
     /// eight `get_*` methods delegate to.
     ///
@@ -193,6 +214,68 @@ impl ControlPointsNamespace {
         context: Option<&EvaluationContext>,
     ) -> Decision {
         self.evaluate(control_point_key, FlagType::Object, default, context, None)
+    }
+}
+
+/// All control points of one target, from one call
+/// ([`ControlPointsNamespace::for_target`]). The nine read methods without a
+/// context. They make no call, and their values never change: one page never
+/// shows two values of one control point.
+pub struct TargetControlPoints {
+    runtime: Arc<FireweaveRuntime>,
+    results: TargetResults,
+}
+
+impl TargetControlPoints {
+    pub fn evaluate(
+        &self,
+        control_point_key: &str,
+        flag_type: FlagType,
+        default: JsonValue,
+        options: Option<&EvaluateOptions>,
+    ) -> Decision {
+        self.runtime.evaluate_target(
+            &self.results,
+            control_point_key,
+            flag_type,
+            default,
+            options,
+        )
+    }
+
+    pub fn get_boolean_value(&self, control_point_key: &str, default: bool) -> bool {
+        let decision = self.get_boolean_details(control_point_key, default);
+        decision.value.as_bool().unwrap_or(default)
+    }
+
+    pub fn get_string_value(&self, control_point_key: &str, default: &str) -> String {
+        let decision = self.get_string_details(control_point_key, default);
+        decision.value.as_str().unwrap_or(default).to_string()
+    }
+
+    pub fn get_number_value(&self, control_point_key: &str, default: f64) -> f64 {
+        let decision = self.get_number_details(control_point_key, default);
+        decision.value.as_f64().unwrap_or(default)
+    }
+
+    pub fn get_object_value(&self, control_point_key: &str, default: JsonValue) -> JsonValue {
+        self.get_object_details(control_point_key, default).value
+    }
+
+    pub fn get_boolean_details(&self, control_point_key: &str, default: bool) -> Decision {
+        self.evaluate(control_point_key, FlagType::Boolean, default.into(), None)
+    }
+
+    pub fn get_string_details(&self, control_point_key: &str, default: &str) -> Decision {
+        self.evaluate(control_point_key, FlagType::String, default.into(), None)
+    }
+
+    pub fn get_number_details(&self, control_point_key: &str, default: f64) -> Decision {
+        self.evaluate(control_point_key, FlagType::Number, default.into(), None)
+    }
+
+    pub fn get_object_details(&self, control_point_key: &str, default: JsonValue) -> Decision {
+        self.evaluate(control_point_key, FlagType::Object, default, None)
     }
 }
 

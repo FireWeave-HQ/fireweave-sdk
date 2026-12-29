@@ -16,13 +16,16 @@
  * a failed `Validated` into the throw spec/modes.md requires.
  */
 import { FireweaveClient } from './client.js';
+import { ResultCache } from './result-cache.js';
 import { FireweaveRuntime } from './runtime.js';
 import { FireweaveLocalAdapter } from '../infrastructure/adapters/local.js';
 import { FireweaveRemoteAdapter } from '../infrastructure/adapters/remote.js';
 import type { FireweaveRemoteAdapterOptions } from '../infrastructure/adapters/remote.js';
+import { openChangeStream } from '../infrastructure/adapters/stream.js';
+import { validateResultOptions, type ResultOptions } from '../domain/result-options.js';
 import { validateInitOptions } from '../domain/validation.js';
 
-export interface InitFireweaveRemoteOptions {
+export interface InitFireweaveRemoteOptions extends ResultOptions {
   /** Evaluate against fw-server over the network (spec/remote-protocol.md). */
   readonly mode: 'remote';
   /** Fireweave project/runtime key (project-api-key_…). Required — never read from env. */
@@ -37,6 +40,8 @@ export interface InitFireweaveRemoteOptions {
   readonly allowedHosts?: readonly string[];
   /** Injected transport (tests). Production uses the runtime's global `fetch`. */
   readonly fetch?: FireweaveRemoteAdapterOptions['fetch'];
+  /** Sink for the one line about a change stream that is not available. Defaults to `console.warn`. */
+  readonly log?: (line: string) => void;
 }
 
 export interface InitFireweaveLocalOptions {
@@ -71,7 +76,35 @@ async function initLocal(options: InitFireweaveLocalOptions): Promise<FireweaveC
   return new FireweaveClient(runtime);
 }
 
-async function initRemote(options: InitFireweaveRemoteOptions): Promise<FireweaveClient> {
+function followChanges(options: InitFireweaveRemoteOptions, runtime: FireweaveRuntime, cache: ResultCache): void {
+  const log = (line: string): void => {
+    try {
+      (options.log ?? console.warn)(line);
+    } catch {
+      // A faulty log sink must not end the process from the background.
+    }
+  };
+  if (!options.refreshIntervalMs) {
+    log('[fireweave] stream: true has no effect with refreshIntervalMs: 0, because each read already asks fw-server. Remove refreshIntervalMs, or set it to 30000 or more.');
+    return;
+  }
+  const close = openChangeStream({
+    url: `${options.apiUrl.replace(/\/+$/, '')}/v1/control-points/stream`,
+    apiKey: options.apiKey,
+    fetch: (options.fetch ?? globalThis.fetch) as (url: string, init: RequestInit) => Promise<unknown>,
+    onChange: (keys) => cache.invalidate(keys),
+    onUnauthorized: () => cache.clear(),
+    log,
+  });
+  runtime.onStateChange((state) => {
+    if (state === 'SHUTDOWN') close();
+  });
+}
+
+async function initRemote(given: InitFireweaveRemoteOptions): Promise<FireweaveClient> {
+  const validated = validateResultOptions(given);
+  if (!validated.ok) throw validated.error;
+  const options = validated.value;
   const { apiKey, apiUrl, allowedHosts, fetch } = options;
 
   const adapter = new FireweaveRemoteAdapter({
@@ -80,13 +113,16 @@ async function initRemote(options: InitFireweaveRemoteOptions): Promise<Fireweav
     ...(allowedHosts !== undefined ? { allowedHosts } : {}),
     ...(fetch !== undefined ? { fetch } : {}),
   });
+  const cache = new ResultCache(adapter, options);
   const runtime = new FireweaveRuntime(adapter, {
     // The same host the adapter will actually call, gated through the
     // canonical allowlist (hosts.ts) before any network I/O happens.
     host: apiUrl,
     ...(allowedHosts !== undefined ? { allowedHosts } : {}),
+    results: cache,
   });
   await runtime.initialize();
+  if (options.stream === true) followChanges(options, runtime, cache);
   return new FireweaveClient(runtime);
 }
 
@@ -100,6 +136,7 @@ async function initRemote(options: InitFireweaveRemoteOptions): Promise<Fireweav
  *  - `mode: 'remote'` with `apiKey` or `apiUrl` missing/blank
  *  - `apiUrl` fails the host allowlist
  *  - `mode: 'local'` with credentials supplied
+ *  - an option of the result cache outside its limits (spec/result-cache.md)
  *
  * The first, second and fourth rows are `validateInitOptions`'s job; the
  * third is validated downstream, when `runtime.initialize()` brings the

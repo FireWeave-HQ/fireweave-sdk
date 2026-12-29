@@ -26,6 +26,7 @@ import type {
   BackendAdapter,
   RegisterTargetOptions,
   RegisterTargetResult,
+  TargetResults,
 } from './ports.js';
 import type {
   CanonicalContext,
@@ -59,6 +60,8 @@ export interface FireweaveRuntimeConfig {
   reservedAttributeKeys?: readonly string[];
   /** Shutdown flush deadline (ms). Default DEFAULT_SHUTDOWN_TIMEOUT_MS. */
   shutdownTimeoutMs?: number;
+  /** Where reads get their results. Default: the adapter. `initFireweave` puts its result cache here. */
+  results?: Pick<BackendAdapter, 'resolve' | 'resolveAll'>;
 }
 
 /** Default bound on shutdown/flush (matches capabilities.get()). */
@@ -67,13 +70,7 @@ export const DEFAULT_SHUTDOWN_TIMEOUT_MS = 10000;
 export interface EvaluateOptions {
   /** Attach flag payload as fireweave.payload metadata (sorted-key JSON string). */
   includePayload?: boolean;
-  /**
-   * When true, emit a Fireweave-owned exposure for a successful evaluation
-   * (H-4 / ADR-0001 §23 errata / ruling 20). Default `false` — phase-one
-   * evaluate is side-effect-free. Vendor `$feature_flag_called` stays
-   * suppressed on the local snapshot path (RB-2); Fireweave owns emission
-   * and dedup when opted in.
-   */
+  /** @deprecated Does nothing: fw-server has no route for exposures any more. */
   sendExposure?: boolean;
   signal?: AbortSignal;
 }
@@ -101,6 +98,36 @@ export function stableStringify(value: JsonValue): string {
   return `{${keys.map((k) => `${JSON.stringify(k)}:${stableStringify(value[k] as JsonValue)}`).join(',')}}`;
 }
 
+/** Steps 1 and 2 of the validation: the key, then the default against the type. */
+function invalidRead(controlPointKey: string, expectedType: ExpectedFlagType, defaultValue: JsonValue): FireweaveError | undefined {
+  const keyResult = validateControlPointKey(controlPointKey);
+  if (!keyResult.ok) return keyResult.error;
+  const defaultResult = validateDefaultValue(expectedType, defaultValue);
+  return defaultResult.ok ? undefined : defaultResult.error;
+}
+
+/** RC-29: an object value gets the first-level fields that only the default has. */
+function withDefaultFields(value: JsonValue, expectedType: ExpectedFlagType, defaultValue: JsonValue): JsonValue {
+  const isRecord = (v: JsonValue): v is { [key: string]: JsonValue } => v !== null && typeof v === 'object' && !Array.isArray(v);
+  return expectedType === 'object' && isRecord(value) && isRecord(defaultValue) ? { ...defaultValue, ...value } : value;
+}
+
+/**
+ * H-2: non-Fireweave (vendor/internal) exception text never reaches the
+ * outward errorMessage — the fixed taxonomy message is used and the original
+ * error is preserved on `cause` only.
+ */
+const asFireweaveError = (err: unknown): FireweaveError =>
+  isFireweaveError(err) ? err : new FireweaveError('Internal', { cause: err });
+
+/** Reads one control point of a target that is already there. Never throws. */
+export type TargetReader = (
+  controlPointKey: string,
+  expectedType: ExpectedFlagType,
+  defaultValue: JsonValue,
+  options?: EvaluateOptions,
+) => Decision;
+
 export class FireweaveRuntime {
   readonly adapter: BackendAdapter;
   readonly config: FireweaveRuntimeConfig;
@@ -110,8 +137,6 @@ export class FireweaveRuntime {
   private clientContext: ContextInput | undefined;
   private initPromise: Promise<void> | undefined;
   private readonly stateListeners = new Set<(state: LifecycleState) => void>();
-  /** Dedup window for evaluate/OF-path exposures (cleared on flush / shutdown). */
-  private readonly evaluateExposureSeen = new Set<string>();
 
   constructor(adapter: BackendAdapter, config: FireweaveRuntimeConfig = {}) {
     this.adapter = adapter;
@@ -127,10 +152,8 @@ export class FireweaveRuntime {
     };
   }
 
-  /** Clear evaluate-path exposure dedup (M-2 / clear-on-flush lifecycle). */
-  clearEvaluateExposureDedup(): void {
-    this.evaluateExposureSeen.clear();
-  }
+  /** @deprecated Does nothing: the SDK records no exposures. */
+  clearEvaluateExposureDedup(): void {}
 
   getState(): LifecycleState {
     return this.state;
@@ -218,7 +241,6 @@ export class FireweaveRuntime {
     try {
       await Promise.race([close, deadline]);
     } finally {
-      this.evaluateExposureSeen.clear();
       if (timer !== undefined) clearTimeout(timer);
       this.setState('SHUTDOWN');
     }
@@ -247,39 +269,63 @@ export class FireweaveRuntime {
     invocationContext?: ContextInput,
     options: EvaluateOptions = {},
   ): Promise<Decision> {
-    const keyResult = validateControlPointKey(controlPointKey);
-    if (!keyResult.ok) {
-      return this.errorDecision(controlPointKey, defaultValue, keyResult.error);
-    }
+    const invalid = invalidRead(controlPointKey, expectedType, defaultValue);
+    if (invalid !== undefined) return this.errorDecision(controlPointKey, defaultValue, invalid);
 
-    const defaultResult = validateDefaultValue(expectedType, defaultValue);
-    if (!defaultResult.ok) {
-      return this.errorDecision(controlPointKey, defaultValue, defaultResult.error);
-    }
+    const context = this.readContext(invocationContext);
+    if (isFireweaveError(context)) return this.errorDecision(controlPointKey, defaultValue, context);
 
-    const merged = mergeContexts(this.globalContext, this.clientContext, invocationContext);
-    const contextResult = validateContext(merged, this.contextPolicy);
-    if (!contextResult.ok) {
-      return this.errorDecision(controlPointKey, defaultValue, contextResult.error);
-    }
-    const context = contextResult.value;
-
-    const lifecycleError = this.lifecycleError();
-    if (lifecycleError !== undefined) {
-      return this.errorDecision(controlPointKey, defaultValue, lifecycleError);
-    }
-
-    let resolution: AdapterResolution;
+    let resolution: AdapterResolution | FireweaveError;
     try {
       const resolveOpts = options.signal !== undefined ? { signal: options.signal } : {};
-      resolution = await this.adapter.resolve(controlPointKey, context, resolveOpts);
+      resolution = await (this.config.results ?? this.adapter).resolve(controlPointKey, context, resolveOpts);
     } catch (err) {
-      // H-2: non-Fireweave (vendor/internal) exception text never reaches the
-      // outward errorMessage — the fixed taxonomy message is used and the
-      // original error is preserved on `cause` only.
-      const fw = isFireweaveError(err) ? err : new FireweaveError('Internal', { cause: err });
-      return this.errorDecision(controlPointKey, defaultValue, fw);
+      resolution = asFireweaveError(err);
     }
+    return this.toDecision(controlPointKey, expectedType, defaultValue, resolution, options);
+  }
+
+  /**
+   * All control points of one target, with one call (spec/result-cache.md
+   * section 5). Never rejects: a failure is in the decisions of the reader.
+   */
+  async readTarget(invocationContext?: ContextInput): Promise<TargetReader> {
+    const context = this.readContext(invocationContext);
+    const source = this.config.results ?? this.adapter;
+    let target: TargetResults;
+    if (isFireweaveError(context)) {
+      target = { results: new Map(), miss: context };
+    } else if (this.adapter.resolveAll === undefined || source.resolveAll === undefined) {
+      target = { results: new Map(), miss: new FireweaveError('UnsupportedCapability') };
+    } else {
+      try {
+        target = await source.resolveAll(context);
+      } catch (err) {
+        target = { results: new Map(), miss: asFireweaveError(err) };
+      }
+    }
+    return (controlPointKey, expectedType, defaultValue, options = {}) => {
+      const resolution =
+        invalidRead(controlPointKey, expectedType, defaultValue) ?? target.results.get(controlPointKey) ?? target.miss;
+      return this.toDecision(controlPointKey, expectedType, defaultValue, resolution, options);
+    };
+  }
+
+  /** Steps 3 and 4 of the validation: the context, then the lifecycle. */
+  private readContext(invocationContext: ContextInput | undefined): CanonicalContext | FireweaveError {
+    const merged = mergeContexts(this.globalContext, this.clientContext, invocationContext);
+    const result = validateContext(merged, this.contextPolicy);
+    return result.ok ? (this.lifecycleError() ?? result.value) : result.error;
+  }
+
+  private toDecision(
+    controlPointKey: string,
+    expectedType: ExpectedFlagType,
+    defaultValue: JsonValue,
+    resolution: AdapterResolution | FireweaveError,
+    options: EvaluateOptions,
+  ): Decision {
+    if (isFireweaveError(resolution)) return this.errorDecision(controlPointKey, defaultValue, resolution);
 
     if (!resolution.found) {
       // spec/modes.md "Behaviour per mode": local's unknown-key row is
@@ -296,7 +342,7 @@ export class FireweaveRuntime {
       return this.errorDecision(controlPointKey, defaultValue, new FireweaveError('ControlPointNotFound', { metadata: meta }));
     }
 
-    const value = resolution.value ?? null;
+    const value = withDefaultFields(resolution.value ?? null, expectedType, defaultValue);
     if (!matchesExpectedType(value, expectedType)) {
       return this.errorDecision(controlPointKey, defaultValue, new FireweaveError('TypeMismatch'));
     }
@@ -319,7 +365,9 @@ export class FireweaveRuntime {
     if (resolution.fromCache === true) metadata['fireweave.fromCache'] = true;
 
     let reason: DecisionReason;
-    if (resolution.enabled === false) {
+    if (resolution.fromCache === true && resolution.reason === 'STALE') {
+      reason = 'STALE'; // the last known result, also of a disabled control point
+    } else if (resolution.enabled === false) {
       reason = 'DISABLED';
     } else if (resolution.reason !== undefined) {
       reason = resolution.reason;
@@ -331,16 +379,6 @@ export class FireweaveRuntime {
 
     const decision: Decision = { controlPointKey, value, reason, metadata };
     if (resolution.variant !== undefined) decision.variant = resolution.variant;
-
-    // H-4 / ruling 20: evaluate is side-effect-free by default; opt in via sendExposure: true.
-    if (options.sendExposure === true) {
-      this.emitEvaluateExposure({
-        targetingKey: context.targetingKey ?? '',
-        controlPointKey,
-        value,
-        ...(resolution.variant !== undefined ? { variant: resolution.variant } : {}),
-      });
-    }
 
     return decision;
   }
@@ -368,25 +406,6 @@ export class FireweaveRuntime {
       return { ok: false, error: new FireweaveError('UnsupportedCapability') };
     }
     return this.adapter.registerTarget(targetingKey, options);
-  }
-
-  private emitEvaluateExposure(exposure: {
-    targetingKey: string;
-    controlPointKey: string;
-    value: JsonValue;
-    variant?: string;
-  }): void {
-    if (exposure.targetingKey.length === 0) return;
-    if (this.adapter.recordExposure === undefined) return;
-    const key = `${exposure.targetingKey}\u0000${exposure.controlPointKey}\u0000${exposure.variant ?? ''}\u0000${stableStringify(exposure.value ?? null)}`;
-    if (this.evaluateExposureSeen.has(key)) return;
-    this.evaluateExposureSeen.add(key);
-    this.adapter.recordExposure({
-      targetingKey: exposure.targetingKey,
-      controlPointKey: exposure.controlPointKey,
-      value: exposure.value,
-      ...(exposure.variant !== undefined ? { variant: exposure.variant } : {}),
-    });
   }
 
   private lifecycleError(): FireweaveError | undefined {

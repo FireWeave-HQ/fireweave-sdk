@@ -11,20 +11,25 @@
 library;
 
 import 'dart:async';
+import 'dart:math';
 
 import 'package:fireweave/fireweave.dart';
 
+import 'cache_options.dart';
 import 'channel.dart';
 import 'control_points.dart';
+import 'identity.dart';
 import 'names.dart';
 import 'policy.dart';
+import 'refresh.dart';
 import 'transport/owned_transport.dart';
 
 /// Where a start profile is.
 ///
 /// [starting] until the first prefetch settles; then [ready], [stale] (the
 /// prefetch lost the boot ceiling, or a re-fetch failed after an earlier
-/// success and the last good decisions are being served) or [error] (it
+/// success, or the first one failed and there are stored results: the last
+/// known results of this target are being served) or [error] (the first one
 /// failed with nothing good to serve); [failed] when the configuration was
 /// refused or the core could not start; [shutdown] after `fw.shutdown()`.
 enum StartState { notStarted, starting, ready, stale, error, failed, shutdown }
@@ -166,15 +171,23 @@ Decision _errorDecision(JsonValue defaultValue, FireweaveError error) =>
 
 /// The idempotency signature: mode, url, key, allowed hosts, the identity
 /// option, and the local values in local mode only (a key-holding remote
-/// start ignores them). Injected objects (log, transport, store) are not
+/// start ignores them) and [results], the options about results that are set,
+/// in remote mode only. Injected objects (log, transport, store) are not
 /// part of it: closures and fresh instances compare by identity.
-String startSignature(ResolvedStart config, String? identity) => <String>[
+String startSignature(
+  ResolvedStart config,
+  String? identity, [
+  List<String> results = const <String>[],
+]) => <String>[
   config.mode.wireName,
   config.url ?? '',
   config.key ?? '',
   (config.allowedHosts ?? const <String>[]).join(','),
   identity ?? '',
-  if (config.mode == Mode.local) controlPointsSignature(config.controlPoints),
+  if (config.mode == Mode.local)
+    controlPointsSignature(config.controlPoints)
+  else
+    ...results,
 ].map((part) => '${part.length}:$part').join('|');
 
 /// One profile's singleton for this isolate.
@@ -199,11 +212,18 @@ class StartCore {
   /// The targeting key the current decisions were prefetched under.
   String? currentKey;
 
-  /// How often a remote start re-fetches its decisions in the background;
-  /// zero or negative disables it. Set by the server profile; the client
-  /// profile re-fetches on `identify`/`reset` only.
-  Duration refreshInterval = Duration.zero;
-  Timer? _refreshTimer;
+  /// False while the app says that nobody can see it.
+  bool isForeground = true;
+  KeepFresh? _keepFresh;
+
+  /// The network came back while the first load ran.
+  bool _isNetworkBack = false;
+
+  /// Loads of this class that run; they report how they ended.
+  int _ownLoads = 0;
+
+  /// Test hook: the random part of each wait.
+  double Function() random = Random().nextDouble;
   LogSink log = _defaultLog;
   final Set<String> _warned = <String>{};
   final Set<String> _diagnosed = <String>{};
@@ -211,10 +231,19 @@ class StartCore {
   Future<void> _chain = Future<void>.value();
   final StreamController<StartState> _changes =
       StreamController<StartState>.broadcast();
+  final StreamController<Set<String>> _changedKeys =
+      StreamController<Set<String>>.broadcast();
 
   late final StartControlPoints controlPoints = StartControlPoints(this);
 
   Stream<StartState> get changes => _changes.stream;
+
+  Stream<Set<String>> get changedKeys => _changedKeys.stream;
+
+  /// Whether a background load that gives a different result is also an event
+  /// of [changes]. In the server profile only with a stream: its timer is not a
+  /// new option (`spec/result-cache.md` RC-8).
+  bool _announcesChanges = false;
 
   bool get isActive =>
       state == StartState.starting ||
@@ -285,16 +314,21 @@ class StartCore {
     ResolvedStart startConfig,
     String startSignature, {
     required Future<String> Function() targetingKey,
+    required ResolvedResults results,
     HttpTransport? transport,
+    ResultStore? resultStore,
+    String? environment,
   }) {
     final gen = ++generation;
-    _cancelRefresh();
+    _keepFresh?.close();
+    _keepFresh = null;
     config = startConfig;
     signature = startSignature;
     problem = null;
     failure = null;
     client = null;
     currentKey = null;
+    _isNetworkBack = false;
     _chain = Future<void>.value();
     for (final warning in startConfig.warnings) {
       warnOnce(warning);
@@ -302,8 +336,38 @@ class StartCore {
     if (startConfig.mode == Mode.local) {
       emit(_localLine(startConfig));
     }
+    if (results.disabled &&
+        resultStore != null &&
+        startConfig.mode == Mode.remote) {
+      ResultRecords.deleteFrom(resultStore);
+    }
     setState(StartState.starting);
-    ready = _boot(gen, startConfig, targetingKey, transport);
+    ready = _boot(
+      gen,
+      startConfig,
+      targetingKey,
+      transport,
+      results,
+      resultStore == null || results.disabled
+          ? null
+          : ResultRecords(
+              resultStore,
+              idOf: (target) => fnv1a64(
+                <String?>[
+                  startConfig.key,
+                  startConfig.url,
+                  environment,
+                  target,
+                ].join('\n'),
+              ),
+              maxBytes: results.maxBytes,
+              onTooLarge: () => warnOnce(
+                '[fireweave] The results are larger than cache.maxBytes '
+                '(${results.maxBytes}), so they are not stored: a start '
+                'without a network gets the defaults.',
+              ),
+            ),
+    );
     return ready;
   }
 
@@ -312,6 +376,8 @@ class StartCore {
     ResolvedStart startConfig,
     Future<String> Function() targetingKey,
     HttpTransport? transport,
+    ResolvedResults results,
+    ResultRecords? records,
   ) async {
     OwnedTransport? owned;
     try {
@@ -343,6 +409,12 @@ class StartCore {
             allowedHosts: startConfig.allowedHosts,
             context: context,
             httpTransport: chosen,
+            results: ResultOptions(
+              maxAge: results.maxAge,
+              maxAgeFor: results.maxAgeFor,
+              records: records,
+              disabled: results.disabled,
+            ),
           ),
         );
       }
@@ -355,7 +427,37 @@ class StartCore {
       _owned = owned;
       observeRuntime(started.runtime);
       setState(_fromLifecycle(started.runtime.state), always: true);
-      _scheduleRefresh(gen);
+      if (startConfig.mode == Mode.remote) {
+        _announcesChanges = profile == StartProfile.client || results.stream;
+        final keepFresh = _keepFresh = KeepFresh(
+          interval: results.refreshInterval,
+          load: (keys) => _loadInBackground(gen, keys),
+          settled: () => _chain,
+          isVisible: isForeground,
+          hasFailed: started.runtime.state != LifecycleState.ready,
+          random: random,
+          connect: results.stream ? _connector(startConfig, transport) : null,
+          onNoStream: _noStream,
+        );
+        started.runtime.onLoad((outcome) {
+          keepFresh.onLoad(outcome);
+          if (gen != generation) {
+            return;
+          }
+          if (outcome.changed.isNotEmpty) {
+            _changedKeys.add(outcome.changed);
+          }
+          if (_ownLoads == 0) {
+            // A load of the app itself: it moved the timer, which would have
+            // reported an outage or its end.
+            observeRuntime(started.runtime);
+            setState(_fromLifecycle(started.runtime.state));
+          }
+        });
+        if (_isNetworkBack) {
+          keepFresh.networkAvailable();
+        }
+      }
     } on Object catch (error) {
       owned?.close();
       if (gen != generation) {
@@ -374,48 +476,76 @@ class StartCore {
     }
   }
 
-  // ---------------------------------------------------- periodic refresh
+  // -------------------------------------------------- background loads
 
-  /// Arm the next background re-fetch, when this is a remote start with a
-  /// positive [refreshInterval]. One timer at a time: the next one is armed
-  /// only after the previous re-fetch settled, so they never overlap.
-  void _scheduleRefresh(int gen) {
-    final interval = refreshInterval;
-    if (gen != generation ||
-        interval <= Duration.zero ||
-        config?.mode != Mode.remote ||
-        client == null) {
-      return;
+  /// How to open the change stream; `null` when a transport of the app cannot.
+  Stream<String> Function()? _connector(
+    ResolvedStart startConfig,
+    HttpTransport? transport,
+  ) {
+    final Object? streams = transport ?? createDefaultStreamTransport();
+    if (streams is! StreamTransport) {
+      _noStream('the transport is not a StreamTransport');
+      return null;
     }
-    _refreshTimer?.cancel();
-    _refreshTimer = Timer(interval, () => unawaited(_refreshInBackground(gen)));
+    return () => streams.open(
+      Uri.parse('${startConfig.url}/v1/control-points/stream'),
+      headers: <String, String>{
+        'Content-Type': 'application/json',
+        'Accept': 'text/event-stream',
+        'Authorization': 'Bearer ${startConfig.key}',
+      },
+      body: '{}',
+    );
+  }
+
+  /// ST-8: one line for the life of the isolate, whatever the reasons are.
+  void _noStream(String why) {
+    if (_diagnosed.add('no-stream')) {
+      emit(
+        '[fireweave] No change stream from fw-server ($why). Control points '
+        'still work: a change arrives with the next load.',
+      );
+    }
   }
 
   /// One background re-fetch: a success swaps the decisions; a failure
   /// keeps the last good ones (the runtime serves them as `STALE`) and is
   /// reported like any other fw-server failure.
-  Future<void> _refreshInBackground(int gen) async {
-    _refreshTimer = null;
+  Future<void> _loadInBackground(int gen, Set<String>? keys) async {
     final c = client;
     if (gen != generation || c == null) {
       return;
     }
+    var changed = const <String>{};
+    _ownLoads += 1;
     try {
-      await c.runtime.refresh();
+      changed = await c.runtime.load(only: keys);
     } on Object {
       // the runtime reports a failed prefetch through its state
+    } finally {
+      _ownLoads -= 1;
     }
     if (gen != generation) {
       return;
     }
     observeRuntime(c.runtime);
-    setState(_fromLifecycle(c.runtime.state));
-    _scheduleRefresh(gen);
+    setState(
+      _fromLifecycle(c.runtime.state),
+      always: _announcesChanges && changed.isNotEmpty,
+    );
   }
 
-  void _cancelRefresh() {
-    _refreshTimer?.cancel();
-    _refreshTimer = null;
+  /// The app says if a person can see it.
+  void setForeground(bool value) {
+    isForeground = value;
+    _keepFresh?.setForeground(value);
+  }
+
+  /// The app says that the network is back.
+  void networkAvailable() {
+    _isNetworkBack = state == StartState.starting;
+    _keepFresh?.networkAvailable();
   }
 
   // ------------------------------------------------------- diagnostics
@@ -429,9 +559,8 @@ class StartCore {
       case LifecycleState.fatal:
         observeError(runtime.initializationError);
       case LifecycleState.stale:
-        // A re-fetch failed after an earlier success: the last good
-        // decisions are still served, but the failure is still reported.
-        // (A ceiling loss carries no error and reports nothing.)
+        // The last known decisions are still served, but the failure is
+        // still reported.
         final error = runtime.lastRefreshError;
         if (error != null) {
           observeError(error, servingLastGood: true);
@@ -457,8 +586,8 @@ class StartCore {
 
   /// One line per kind of fw-server failure, once per isolate; every kind
   /// lands in [lastErrorKind]. Lines name the key's source and the host,
-  /// never a value. [servingLastGood] when reads keep serving the decisions
-  /// of an earlier successful fetch rather than their defaults.
+  /// never a value. [servingLastGood] when reads keep serving the last known
+  /// decisions, where there are some, rather than their defaults.
   void observeError(FireweaveError? error, {bool servingLastGood = false}) {
     final c = config;
     if (error == null || c == null || c.mode != Mode.remote) {
@@ -468,7 +597,8 @@ class StartCore {
     final host = c.host ?? 'fw-server';
     final keySource = c.keySource;
     final serve = servingLastGood
-        ? 'Reads keep serving the last decisions fetched (reason STALE)'
+        ? 'Reads keep serving the last decisions fetched (reason STALE), or '
+              'their defaults where there are none'
         : 'Reads serve their defaults';
     final (String code, String? variable, String group, String line)? entry =
         switch (error.kind) {
@@ -568,16 +698,20 @@ class StartCore {
   /// Re-prefetch under [key] when it differs from the current one.
   Future<void> switchTo(String key) async {
     final c = client;
-    if (c == null || key == currentKey) {
+    // The app can have changed the target through the core client.
+    if (c == null || key == currentKey && key == c.runtime.target) {
       return;
     }
     currentKey = key;
+    _ownLoads += 1;
     try {
       c.setContext(EvaluationContext(targetingKey: key));
       await c.runtime.refresh();
       observeRuntime(c.runtime);
     } on Object {
       // the runtime reports a failed prefetch through its state
+    } finally {
+      _ownLoads -= 1;
     }
     setState(_fromLifecycle(c.runtime.state), always: true);
   }
@@ -660,9 +794,10 @@ class StartCore {
 
   /// Flush and close. A later start begins fresh.
   Future<void> shutdown() async {
-    _cancelRefresh();
+    _keepFresh?.close();
     await ready;
-    _cancelRefresh();
+    _keepFresh?.close();
+    _keepFresh = null;
     final c = client;
     final owned = _owned;
     generation += 1;
@@ -681,8 +816,10 @@ class StartCore {
   /// logged again and the log sink is the default.
   Future<void> resetForTests() async {
     generation += 1;
-    _cancelRefresh();
-    refreshInterval = Duration.zero;
+    _keepFresh?.close();
+    _keepFresh = null;
+    isForeground = true;
+    random = Random().nextDouble;
     final c = client;
     final owned = _owned;
     state = StartState.notStarted;

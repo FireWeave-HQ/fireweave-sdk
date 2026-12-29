@@ -1,0 +1,79 @@
+{
+  "schemaVersion": 1,
+  "id": "client-long-interval",
+  "suite": "cache",
+  "description": "An interval of more than 24 hours that 3.1 accepts: the default maxAge is two intervals.",
+  "rules": [
+    "RC-7",
+    "RC-30"
+  ],
+  "profile": "client",
+  "provisional": false,
+  "cases": [
+    {
+      "name": "25-hours",
+      "options": {
+        "refreshIntervalMs": 90000000
+      },
+      "steps": [
+        {
+          "do": "answer",
+          "status": 200,
+          "decisions": {
+            "a": true
+          }
+        },
+        {
+          "do": "load",
+          "context": {
+            "targetingKey": "u-1"
+          },
+          "expect": {
+            "calls": 1
+          }
+        },
+        {
+          "do": "answer",
+          "status": 500
+        },
+        {
+          "do": "advance",
+          "ms": 90000000,
+          "expect": {
+            "calls": 1
+          }
+        },
+        {
+          "do": "read",
+          "key": "a",
+          "type": "boolean",
+          "default": false,
+          "expect": {
+            "value": true,
+            "reason": "STALE",
+            "calls": 0
+          }
+        }
+      ]
+    }
+  ],
+  "compatibility": {
+    "node": "not-applicable",
+    "web": "not-applicable",
+    "python": "not-applicable",
+    "go": "not-applicable",
+    "java": "not-applicable",
+    "rust": "not-applicable",
+    "swift": "skipped-with-documented-limitation",
+    "dart": "pass"
+  },
+  "limitations": {
+    "node": "client fixture; this SDK keeps the results of many targets and has no timer",
+    "web": "the web SDK allows 24 hours at most",
+    "python": "client fixture; this SDK keeps the results of many targets and has no timer",
+    "go": "client fixture; this SDK keeps the results of many targets and has no timer",
+    "java": "client fixture; this SDK keeps the results of many targets and has no timer",
+    "rust": "client fixture; this SDK keeps the results of many targets and has no timer",
+    "swift": "not built yet: Swift keeps the behaviour of 3.1 and does not run this suite"
+  }
+}

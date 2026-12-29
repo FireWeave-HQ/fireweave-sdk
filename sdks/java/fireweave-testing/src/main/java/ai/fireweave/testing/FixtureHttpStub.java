@@ -49,7 +49,6 @@ public final class FixtureHttpStub implements AutoCloseable {
         ExecutorService executor = Executors.newCachedThreadPool();
         FixtureHttpStub stub = new FixtureHttpStub(server, executor);
         server.createContext("/v1/control-points/evaluate", stub::handleEvaluate);
-        server.createContext("/v1/capture", stub::handleCapture);
         server.setExecutor(executor);
         server.start();
         return stub;
@@ -65,11 +64,6 @@ public final class FixtureHttpStub implements AutoCloseable {
 
     public void setSuccessBody(String body) {
         this.successBody = body;
-    }
-
-    private void handleCapture(HttpExchange exchange) throws IOException {
-        drain(exchange);
-        sendJson(exchange, 200, "{\"ok\":true,\"accepted\":0}");
     }
 
     private void handleEvaluate(HttpExchange exchange) throws IOException {

@@ -53,6 +53,8 @@ export interface AdapterResolution {
   payload?: JsonValue;
   /** True when the /flags response reported quota limiting. */
   quotaLimited?: boolean;
+  /** With `found: false`: the answer has no decision for this control point at all. */
+  missing?: boolean;
   /** True when served from a stale/last-good cache. */
   fromCache?: boolean;
 }
@@ -61,10 +63,18 @@ export interface ResolveOptions {
   signal?: AbortSignal;
 }
 
+/** The results of all control points of one target. */
+export interface TargetResults {
+  readonly results: ReadonlyMap<string, AdapterResolution | FireweaveError>;
+  /** What a control point that is not in `results` gives. */
+  readonly miss: AdapterResolution | FireweaveError;
+}
+
 export interface AdapterRuntimeFeatures {
   remoteEvaluation?: boolean;
   localEvaluation?: boolean;
   localOnly?: boolean;
+  /** @deprecated No adapter of the SDK records exposures. */
   exposureEmission?: boolean;
   sideEffectFreeReads?: boolean;
   groupAnalytics?: boolean;
@@ -82,6 +92,11 @@ export interface BackendAdapter {
   /** Resolve one flag. Throws FireweaveError for transport/auth/parse faults. */
   resolve(controlPointKey: string, context: CanonicalContext, options?: ResolveOptions): Promise<AdapterResolution>;
   /**
+   * Resolve all control points of one target, for `forTarget` (optional
+   * capability). Throws like `resolve`.
+   */
+  resolveAll?(context: CanonicalContext, options?: ResolveOptions): Promise<TargetResults>;
+  /**
    * Register a user or device so rules can target its durable properties
    * (optional capability). Resolves with `ok: false` rather than throwing —
    * registration sits in login paths and must not break sign-in.
@@ -90,11 +105,11 @@ export interface BackendAdapter {
     targetingKey: string,
     options?: RegisterTargetOptions,
   ): Promise<RegisterTargetResult>;
-  /** Record an exposure event (optional capability). */
+  /** @deprecated The SDK does not call it any more. */
   recordExposure?(exposure: Exposure): void;
-  /** Deliver a telemetry signal to the backend sink (optional capability, ruling 17). */
+  /** @deprecated The SDK does not call it any more. */
   recordSignal?(signal: Signal): void;
-  /** Flush buffered telemetry/exposures. */
+  /** Called once, before `shutdown`, for an adapter that buffers. */
   flush?(): Promise<void>;
   /** Release resources; must be idempotent. */
   shutdown(): Promise<void>;

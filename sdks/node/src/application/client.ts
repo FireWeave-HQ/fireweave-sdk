@@ -4,7 +4,7 @@
  * degrade instead of throwing.
  */
 import { FireweaveError, type FireweaveErrorKind } from '../domain/errors.js';
-import type { EvaluateOptions, ExpectedFlagType, FireweaveRuntime } from './runtime.js';
+import type { EvaluateOptions, ExpectedFlagType, FireweaveRuntime, TargetReader } from './runtime.js';
 import type { ContextInput } from '../domain/context.js';
 import type { RegisterTargetOptions, RegisterTargetResult } from './ports.js';
 import type { Decision, JsonValue } from '../domain/types.js';
@@ -44,6 +44,55 @@ const lifecycleGate = (runtime: FireweaveRuntime): FireweaveError | undefined =>
 };
 
 /**
+ * All control points of one target, from one call (`controlPoints.forTarget`).
+ * The nine read methods without a context. They answer at once, and their
+ * values never change: one page never shows two values of one control point.
+ */
+export class TargetControlPoints {
+  private readonly read: TargetReader;
+
+  constructor(read: TargetReader) {
+    this.read = read;
+  }
+
+  evaluate(controlPointKey: string, expectedType: ExpectedFlagType, defaultValue: JsonValue, options?: EvaluateOptions): Decision {
+    return this.read(controlPointKey, expectedType, defaultValue, options);
+  }
+
+  getBooleanValue(controlPointKey: string, defaultValue: boolean): boolean {
+    return this.read(controlPointKey, 'boolean', defaultValue).value as boolean;
+  }
+
+  getStringValue(controlPointKey: string, defaultValue: string): string {
+    return this.read(controlPointKey, 'string', defaultValue).value as string;
+  }
+
+  getNumberValue(controlPointKey: string, defaultValue: number): number {
+    return this.read(controlPointKey, 'number', defaultValue).value as number;
+  }
+
+  getObjectValue(controlPointKey: string, defaultValue: JsonValue): JsonValue {
+    return this.read(controlPointKey, 'object', defaultValue).value;
+  }
+
+  getBooleanDetails(controlPointKey: string, defaultValue: boolean): Decision {
+    return this.read(controlPointKey, 'boolean', defaultValue);
+  }
+
+  getStringDetails(controlPointKey: string, defaultValue: string): Decision {
+    return this.read(controlPointKey, 'string', defaultValue);
+  }
+
+  getNumberDetails(controlPointKey: string, defaultValue: number): Decision {
+    return this.read(controlPointKey, 'number', defaultValue);
+  }
+
+  getObjectDetails(controlPointKey: string, defaultValue: JsonValue): Decision {
+    return this.read(controlPointKey, 'object', defaultValue);
+  }
+}
+
+/**
  * Control-point evaluation on the public client surface (ruling 16):
  * Decision-returning evaluation without reaching into the runtime. Never throws
  * — errors surface as ERROR decisions, exactly like the OpenFeature path.
@@ -56,6 +105,15 @@ export class ControlPointsApi {
 
   constructor(runtime: FireweaveRuntime) {
     this.runtime = runtime;
+  }
+
+  /**
+   * Read many control points of one target with one call:
+   * `const cp = await controlPoints.forTarget({ targetingKey }); cp.getBooleanValue('key', false)`.
+   * Never rejects. After a failed call the reads give the last known results, or the defaults.
+   */
+  async forTarget(context: ContextInput): Promise<TargetControlPoints> {
+    return new TargetControlPoints(await this.runtime.readTarget(context));
   }
 
   /** Evaluate a flag to a canonical Decision (detailed evaluation). */

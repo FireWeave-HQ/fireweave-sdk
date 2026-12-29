@@ -3,6 +3,7 @@ package ai.fireweave.testing;
 import ai.fireweave.sdk.application.BackendAdapter;
 import ai.fireweave.sdk.application.EvaluationRequest;
 import ai.fireweave.sdk.application.FireweaveConfig;
+import ai.fireweave.sdk.application.TargetResults;
 import ai.fireweave.sdk.domain.Decision;
 import ai.fireweave.sdk.domain.ErrorKind;
 import ai.fireweave.sdk.domain.EvaluationContext;
@@ -99,6 +100,16 @@ public final class InMemoryAdapter implements BackendAdapter {
 
     @Override
     public Decision evaluate(EvaluationRequest request) throws FireweaveException {
+        return resolveFlags(request).evaluate(request);
+    }
+
+    /** Counts as one resolve. A later {@link #setFlags} or {@link #setFault} does not change its answers. */
+    @Override
+    public TargetResults evaluateAll(EvaluationRequest request) throws FireweaveException {
+        return resolveFlags(request);
+    }
+
+    private TargetResults resolveFlags(EvaluationRequest request) throws FireweaveException {
         resolveCount.incrementAndGet();
         lastContext = request.context();
         if (closed) {
@@ -107,6 +118,13 @@ public final class InMemoryAdapter implements BackendAdapter {
         if (fault != null) {
             throw fault;
         }
+        Map<String, FlagDefinition> current = flags;
+        EvaluationContext target = request.context(); // a read of forTarget has no context of its own
+        return read -> answer(current, target, read);
+    }
+
+    private Decision answer(Map<String, FlagDefinition> flags, EvaluationContext target, EvaluationRequest request)
+            throws FireweaveException {
         FlagDefinition def = flags.get(request.controlPointKey());
         if (def == null) {
             throw new FireweaveException(ErrorKind.ControlPointNotFound);
@@ -114,7 +132,7 @@ public final class InMemoryAdapter implements BackendAdapter {
         if (def.type != request.type()) {
             throw new FireweaveException(ErrorKind.TypeMismatch);
         }
-        if (!matches(def, request.context())) {
+        if (!matches(def, target)) {
             return Decision.builder(request.controlPointKey())
                     .value(request.defaultValue())
                     .reason(Reasons.DEFAULT)

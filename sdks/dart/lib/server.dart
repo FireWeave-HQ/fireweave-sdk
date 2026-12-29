@@ -43,9 +43,13 @@ export 'fireweave.dart'
         LogSink,
         Mode,
         RegisterTargetResult,
+        ResultStore,
+        StreamRefused,
+        StreamTransport,
         TargetKind,
         TransportResponse;
 export 'src/start/build_info.dart' show buildSdkChannel, buildSdkVersion;
+export 'src/start/cache_options.dart' show FireweaveCacheOptions;
 export 'src/start/channel.dart' show SdkChannel;
 export 'src/start/core.dart' show FireweaveStatus, StartProblem, StartState;
 export 'src/start/control_points.dart'

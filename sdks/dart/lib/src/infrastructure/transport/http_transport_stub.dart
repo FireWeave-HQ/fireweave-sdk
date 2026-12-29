@@ -18,3 +18,6 @@ HttpTransport createDefaultHttpTransport() =>
       '(neither dart:io nor dart:js_interop is available)',
       initFatal: true,
     );
+
+/// No stream on such a platform: everything else works without it.
+StreamTransport? createDefaultStreamTransport() => null;

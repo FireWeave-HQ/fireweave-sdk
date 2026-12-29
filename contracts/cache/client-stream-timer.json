@@ -1,0 +1,203 @@
+{
+  "schemaVersion": 1,
+  "id": "client-stream-timer",
+  "suite": "cache",
+  "description": "stream without a refreshInterval in an app: a timer of 5 minutes. Dart and Swift on a server keep their 30 seconds and do not run this fixture there.",
+  "rules": [
+    "RC-2"
+  ],
+  "profile": "client",
+  "provisional": false,
+  "cases": [
+    {
+      "name": "five-minutes",
+      "options": {
+        "stream": true
+      },
+      "random": 0.5,
+      "steps": [
+        {
+          "do": "answer",
+          "status": 200,
+          "decisions": {
+            "a": true
+          }
+        },
+        {
+          "do": "load",
+          "context": {
+            "targetingKey": "u-1"
+          },
+          "expect": {
+            "calls": 1
+          }
+        },
+        {
+          "do": "advance",
+          "ms": 20000,
+          "expect": {
+            "calls": 0
+          }
+        },
+        {
+          "do": "stream-heartbeat"
+        },
+        {
+          "do": "advance",
+          "ms": 20000,
+          "expect": {
+            "calls": 0
+          }
+        },
+        {
+          "do": "stream-heartbeat"
+        },
+        {
+          "do": "advance",
+          "ms": 20000,
+          "expect": {
+            "calls": 0
+          }
+        },
+        {
+          "do": "stream-heartbeat"
+        },
+        {
+          "do": "advance",
+          "ms": 20000,
+          "expect": {
+            "calls": 0
+          }
+        },
+        {
+          "do": "stream-heartbeat"
+        },
+        {
+          "do": "advance",
+          "ms": 20000,
+          "expect": {
+            "calls": 0
+          }
+        },
+        {
+          "do": "stream-heartbeat"
+        },
+        {
+          "do": "advance",
+          "ms": 20000,
+          "expect": {
+            "calls": 0
+          }
+        },
+        {
+          "do": "stream-heartbeat"
+        },
+        {
+          "do": "advance",
+          "ms": 20000,
+          "expect": {
+            "calls": 0
+          }
+        },
+        {
+          "do": "stream-heartbeat"
+        },
+        {
+          "do": "advance",
+          "ms": 20000,
+          "expect": {
+            "calls": 0
+          }
+        },
+        {
+          "do": "stream-heartbeat"
+        },
+        {
+          "do": "advance",
+          "ms": 20000,
+          "expect": {
+            "calls": 0
+          }
+        },
+        {
+          "do": "stream-heartbeat"
+        },
+        {
+          "do": "advance",
+          "ms": 20000,
+          "expect": {
+            "calls": 0
+          }
+        },
+        {
+          "do": "stream-heartbeat"
+        },
+        {
+          "do": "advance",
+          "ms": 20000,
+          "expect": {
+            "calls": 0
+          }
+        },
+        {
+          "do": "stream-heartbeat"
+        },
+        {
+          "do": "advance",
+          "ms": 20000,
+          "expect": {
+            "calls": 0
+          }
+        },
+        {
+          "do": "stream-heartbeat"
+        },
+        {
+          "do": "advance",
+          "ms": 20000,
+          "expect": {
+            "calls": 0
+          }
+        },
+        {
+          "do": "stream-heartbeat"
+        },
+        {
+          "do": "advance",
+          "ms": 20000,
+          "expect": {
+            "calls": 0
+          }
+        },
+        {
+          "do": "stream-heartbeat"
+        },
+        {
+          "do": "advance",
+          "ms": 20000,
+          "expect": {
+            "calls": 1
+          }
+        }
+      ]
+    }
+  ],
+  "compatibility": {
+    "node": "not-applicable",
+    "web": "pass",
+    "python": "not-applicable",
+    "go": "not-applicable",
+    "java": "not-applicable",
+    "rust": "not-applicable",
+    "swift": "skipped-with-documented-limitation",
+    "dart": "pass"
+  },
+  "limitations": {
+    "node": "client fixture; this SDK keeps the results of many targets and has no timer",
+    "python": "client fixture; this SDK keeps the results of many targets and has no timer",
+    "go": "client fixture; this SDK keeps the results of many targets and has no timer",
+    "java": "client fixture; this SDK keeps the results of many targets and has no timer",
+    "rust": "client fixture; this SDK keeps the results of many targets and has no timer",
+    "swift": "not built yet: Swift keeps the behaviour of 3.1 and does not run this suite"
+  }
+}

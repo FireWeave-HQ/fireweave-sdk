@@ -5,6 +5,7 @@
  */
 import {
   FireweaveError,
+  TargetControlPoints,
   type ContextInput,
   type ControlPointsApi,
   type Decision,
@@ -31,6 +32,9 @@ export type ControlPoints = Pick<
   | 'getObjectDetails'
 >;
 
+/** `fw.controlPoints`: the nine read methods, and forTarget. A type of its own, so a fake of `ControlPoints` stays valid. */
+export type ServerControlPoints = ControlPoints & Pick<ControlPointsApi, 'forTarget'>;
+
 export interface IdentifyOptions {
   /** Defaults to 'user'. */
   readonly kind?: TargetKind;
@@ -52,11 +56,16 @@ export interface FireweaveStart {
   shutdown(): Promise<void>;
 }
 
+/** The type of `fw`. */
+export interface FireweaveServerStart extends FireweaveStart {
+  /** Also `await fw.controlPoints.forTarget({ targetingKey })`: all control points of one target with one call. */
+  readonly controlPoints: ServerControlPoints;
+}
+
 const startFailure = (): FireweaveError =>
   slot().error ?? new FireweaveError('Configuration', { message: '[fireweave] FireWeave was not started.' });
 
-const errorDecision = (controlPointKey: string, defaultValue: JsonValue): Decision => {
-  const err = startFailure();
+const errorDecision = (controlPointKey: string, defaultValue: JsonValue, err = startFailure()): Decision => {
   return {
     controlPointKey,
     value: defaultValue,
@@ -86,7 +95,20 @@ async function read<T>(controlPointKey: string, fallback: () => T, run: (client:
   return run(client);
 }
 
-const controlPoints: ControlPoints = {
+const controlPoints: ServerControlPoints = {
+  async forTarget(context: ContextInput): Promise<TargetControlPoints> {
+    const client = await ensureClient();
+    // An older copy of this package can own the client: it has no forTarget.
+    if (client?.controlPoints.forTarget === undefined) {
+      const err = client === undefined ? startFailure() : new FireweaveError('UnsupportedCapability');
+      return new TargetControlPoints((controlPointKey, _type, defaultValue) => errorDecision(controlPointKey, defaultValue, err));
+    }
+    const target = await client.controlPoints.forTarget(context);
+    return new TargetControlPoints((controlPointKey, expectedType, defaultValue, options) => {
+      noteLocalKey(controlPointKey);
+      return target.evaluate(controlPointKey, expectedType, defaultValue, options);
+    });
+  },
   evaluate: (controlPointKey: string, expectedType: ExpectedFlagType, defaultValue: JsonValue, context?: ContextInput, options?: EvaluateOptions) =>
     read(controlPointKey, () => errorDecision(controlPointKey, defaultValue), (c) => c.controlPoints.evaluate(controlPointKey, expectedType, defaultValue, context, options)),
   getBooleanValue: (controlPointKey: string, defaultValue: boolean, context?: ContextInput) =>
@@ -107,7 +129,7 @@ const controlPoints: ControlPoints = {
     read(controlPointKey, () => errorDecision(controlPointKey, defaultValue), (c) => c.controlPoints.getObjectDetails(controlPointKey, defaultValue, context)),
 };
 
-export const fw: FireweaveStart = Object.freeze({
+export const fw: FireweaveServerStart = Object.freeze({
   controlPoints: Object.freeze(controlPoints),
   async identify(targetingKey: string, properties?: Record<string, JsonValue>, options: IdentifyOptions = {}): Promise<RegisterTargetResult> {
     const client = await ensureClient();

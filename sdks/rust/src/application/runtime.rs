@@ -4,7 +4,7 @@
 //! [`crate::domain::decision::Decision`] (`spec/control-points.md` "Return
 //! discipline").
 
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex, OnceLock};
 
 use crate::domain::context::{
     merge_contexts, ContextLimits, EvaluationContext, DEFAULT_RESERVED_ATTRIBUTE_KEYS,
@@ -18,7 +18,9 @@ use crate::domain::validation::{
 
 use super::ports::{
     BackendAdapter, EvaluateOptions, FlagResolution, RegisterTargetOptions, RegisterTargetResult,
+    TargetResults,
 };
+use super::result_cache::ResultCache;
 
 /// Default bound on shutdown (matches node's `DEFAULT_SHUTDOWN_TIMEOUT_MS`).
 pub const DEFAULT_SHUTDOWN_TIMEOUT_MS: u64 = 10_000;
@@ -101,7 +103,11 @@ struct RuntimeInner {
 /// threads via `Arc<FireweaveRuntime>` — the natural shape for a blocking
 /// server SDK evaluating concurrently from many request-handler threads.
 pub struct FireweaveRuntime {
-    adapter: Box<dyn BackendAdapter>,
+    adapter: Arc<dyn BackendAdapter>,
+    /// Where reads get their results; `None`: from the adapter.
+    results: Option<Arc<ResultCache>>,
+    /// Told about the key of each read of a `for_target` result.
+    on_target_read: OnceLock<fn(&str)>,
     limits: ContextLimits,
     reserved_attribute_keys: Vec<String>,
     require_targeting_key: bool,
@@ -111,8 +117,18 @@ pub struct FireweaveRuntime {
 
 impl FireweaveRuntime {
     pub fn new(adapter: Box<dyn BackendAdapter>, config: RuntimeConfig) -> Self {
+        FireweaveRuntime::with_results(adapter.into(), config, None)
+    }
+
+    pub(crate) fn with_results(
+        adapter: Arc<dyn BackendAdapter>,
+        config: RuntimeConfig,
+        results: Option<Arc<ResultCache>>,
+    ) -> Self {
         FireweaveRuntime {
             adapter,
+            results,
+            on_target_read: OnceLock::new(),
             limits: config.limits,
             reserved_attribute_keys: config.reserved_attribute_keys,
             require_targeting_key: config.require_targeting_key,
@@ -134,6 +150,18 @@ impl FireweaveRuntime {
 
     pub fn adapter(&self) -> &dyn BackendAdapter {
         self.adapter.as_ref()
+    }
+
+    /// `observer` gets the kind of each failed evaluate call, also when the
+    /// read then gives the last known result.
+    pub(crate) fn on_failed_call(&self, observer: fn(ErrorKind)) {
+        if let Some(results) = &self.results {
+            results.on_failed_call(observer);
+        }
+    }
+
+    pub(crate) fn on_target_read(&self, observer: fn(&str)) {
+        let _ = self.on_target_read.set(observer);
     }
 
     /// Transition `Uninitialized` -> `Ready`; `Fatal` on configuration
@@ -284,46 +312,96 @@ impl FireweaveRuntime {
         invocation_context: Option<&EvaluationContext>,
         options: Option<&EvaluateOptions>,
     ) -> Decision {
-        if let Err(err) = validate_control_point_key(control_point_key) {
-            return Self::error_decision(default_value, err);
-        }
-        if let Err(err) = validate_default_value(flag_type, &default_value) {
-            return Self::error_decision(default_value, err);
-        }
+        let resolution = validate_control_point_key(control_point_key)
+            .and_then(|()| validate_default_value(flag_type, &default_value))
+            .and_then(|()| self.read_context(invocation_context))
+            .and_then(|context| self.resolve(control_point_key, &context));
+        self.decision_from_resolution(resolution, flag_type, default_value, options)
+    }
 
+    /// All control points of one target, with one call
+    /// (`spec/result-cache.md` section 5). Never fails: a failure is in the
+    /// decisions of the reads.
+    pub(crate) fn read_target(&self, context: &EvaluationContext) -> TargetResults {
+        self.read_context(Some(context))
+            .and_then(|context| self.resolve_all(&context))
+            .unwrap_or_else(TargetResults::failed)
+    }
+
+    /// One read of a result of `read_target`.
+    pub(crate) fn evaluate_target(
+        &self,
+        target: &TargetResults,
+        control_point_key: &str,
+        flag_type: FlagType,
+        default_value: JsonValue,
+        options: Option<&EvaluateOptions>,
+    ) -> Decision {
+        let resolution = validate_control_point_key(control_point_key)
+            .and_then(|()| validate_default_value(flag_type, &default_value))
+            .and_then(|()| {
+                if let Some(observer) = self.on_target_read.get() {
+                    observer(control_point_key);
+                }
+                let result = target.results.get(control_point_key);
+                result.unwrap_or(&target.miss).clone()
+            });
+        self.decision_from_resolution(resolution, flag_type, default_value, options)
+    }
+
+    /// What a read of a valid key and context gets, before the decision.
+    pub(crate) fn resolve(
+        &self,
+        control_point_key: &str,
+        context: &EvaluationContext,
+    ) -> Result<FlagResolution, FireweaveError> {
+        match &self.results {
+            Some(results) => results.resolve(control_point_key, context),
+            None => self.adapter.resolve(control_point_key, context),
+        }
+    }
+
+    pub(crate) fn resolve_all(
+        &self,
+        context: &EvaluationContext,
+    ) -> Result<TargetResults, FireweaveError> {
+        match &self.results {
+            Some(results) => Ok(results.resolve_all(context)),
+            None => self.adapter.resolve_all(context),
+        }
+    }
+
+    // -- helpers ---------------------------------------------------------------
+
+    /// Steps 3 and 4 of the validation: the context, then the lifecycle.
+    fn read_context(
+        &self,
+        invocation_context: Option<&EvaluationContext>,
+    ) -> Result<EvaluationContext, FireweaveError> {
         let merged = self.merged_context(invocation_context);
         let reserved: Vec<&str> = DEFAULT_RESERVED_ATTRIBUTE_KEYS
             .iter()
             .copied()
             .chain(self.reserved_attribute_keys.iter().map(String::as_str))
             .collect();
-        if let Err(err) =
-            validate_context(&merged, &self.limits, &reserved, self.require_targeting_key)
-        {
-            return Self::error_decision(default_value, err);
-        }
-
-        if let Some(err) = self.lifecycle_error() {
-            return Self::error_decision(default_value, err);
-        }
-
-        match self.adapter.resolve(control_point_key, &merged) {
-            Ok(resolution) => {
-                self.decision_from_resolution(resolution, flag_type, default_value, options)
-            }
-            Err(err) => Self::error_decision(default_value, err),
+        validate_context(&merged, &self.limits, &reserved, self.require_targeting_key)?;
+        match self.lifecycle_error() {
+            Some(err) => Err(err),
+            None => Ok(merged),
         }
     }
 
-    // -- helpers ---------------------------------------------------------------
-
     fn decision_from_resolution(
         &self,
-        resolution: FlagResolution,
+        resolution: Result<FlagResolution, FireweaveError>,
         flag_type: FlagType,
         default_value: JsonValue,
         options: Option<&EvaluateOptions>,
     ) -> Decision {
+        let mut resolution = match resolution {
+            Ok(resolution) => resolution,
+            Err(err) => return Self::error_decision(default_value, err),
+        };
         if !resolution.matched {
             // spec/modes.md "Behaviour per mode": local's unknown-key row is
             // default/reason DEFAULT — deliberately not an error. Any
@@ -339,6 +417,15 @@ impl FireweaveRuntime {
                 default_value,
                 FireweaveError::new(ErrorKind::TypeMismatch),
             );
+        }
+
+        // RC-29: an object value gets the first-level fields that only the default has.
+        if let (JsonValue::Object(value), JsonValue::Object(default)) =
+            (&mut resolution.value, default_value)
+        {
+            for (field, fallback) in default {
+                value.entry(field).or_insert(fallback);
+            }
         }
 
         let reason_str = if let Some(r) = &resolution.fireweave_reason {

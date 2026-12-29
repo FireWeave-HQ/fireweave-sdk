@@ -2,7 +2,7 @@
 
 ## The targeting key
 
-The OpenFeature `targetingKey` **is** the cohort key. It is forwarded verbatim and never rewritten: as `targetingKey` to fw-server. This is the single identity join point between your app, control-point targeting, and your analytics — the same value that keys percentage rollouts also keys the person your exposure events attach to.
+The OpenFeature `targetingKey` **is** the cohort key. It is forwarded verbatim and never rewritten: as `targetingKey` to fw-server. This is the single identity join point between your app, control-point targeting, and your analytics — the same value that keys percentage rollouts also keys the person in your analytics.
 
 Two hard rules (ADR-0001 §8):
 

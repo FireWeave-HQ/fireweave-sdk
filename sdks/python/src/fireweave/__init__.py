@@ -59,6 +59,7 @@ from .domain.errors import (
     openfeature_error_code,
     redact_secrets,
 )
+from .domain.result_options import CacheOptions, ResultOptions, validate_result_options
 from .domain.target import TargetKind
 from .domain.types import FlagType, JsonValue
 from .domain.validation import (
@@ -70,7 +71,7 @@ from .domain.validation import (
     validate_init_options,
     validate_targeting_key,
 )
-from .application.client import ExtensionResult, FireweaveClient
+from .application.client import ExtensionResult, FireweaveClient, TargetControlPoints
 from .application.mode import init_fireweave
 from .application.ports import (
     BackendAdapter,
@@ -78,6 +79,7 @@ from .application.ports import (
     FlagResolution,
     RegisterTargetOptions,
     RegisterTargetResult,
+    TargetResults,
 )
 from .application.runtime import DEFAULT_SHUTDOWN_TIMEOUT_MS, FireweaveRuntime, LifecycleState
 from .infrastructure.adapters.local import FireweaveLocalAdapter, LocalRegisteredTarget
@@ -92,6 +94,7 @@ __all__ = [
     "init_fireweave",
     "FireweaveClient",
     "ExtensionResult",
+    "TargetControlPoints",
     "FireweaveRuntime",
     "LifecycleState",
     "DEFAULT_SHUTDOWN_TIMEOUT_MS",
@@ -101,6 +104,7 @@ __all__ = [
     "FlagResolution",
     "RegisterTargetOptions",
     "RegisterTargetResult",
+    "TargetResults",
     "InMemoryAdapter",
     "FireweaveLocalAdapter",
     "LocalRegisteredTarget",
@@ -108,6 +112,10 @@ __all__ = [
     "DEFAULT_ALLOWED_HOSTS",
     "assert_host_allowed",
     "is_loopback_hostname",
+    # results in memory and the stream
+    "CacheOptions",
+    "ResultOptions",
+    "validate_result_options",
     # context
     "ContextLimits",
     "DEFAULT_CONTEXT_LIMITS",

@@ -3,7 +3,6 @@
  *
  * Speaks only the vendor-neutral Fireweave remote protocol to fw-server:
  *   POST /v1/control-points/evaluate
- *   POST /v1/capture
  *   POST /v1/targets/register
  *
  * Auth: Authorization: Bearer <project key> (project-api-key_…).
@@ -22,13 +21,12 @@ import type {
   RegisterTargetOptions,
   RegisterTargetResult,
   ResolveOptions,
+  TargetResults,
 } from '../../application/ports.js';
 import type { CanonicalContext, Exposure, JsonValue, Signal } from '../../domain/types.js';
 
-const DEFAULT_ADAPTER_SHUTDOWN_TIMEOUT_MS = 10000;
 const DEFAULT_REQUEST_TIMEOUT_MS = 3000;
 const EVALUATE_PATH = '/v1/control-points/evaluate';
-const CAPTURE_PATH = '/v1/capture';
 const REGISTER_TARGET_PATH = '/v1/targets/register';
 
 type FetchLike = (
@@ -63,9 +61,9 @@ export interface FireweaveRemoteAdapterOptions {
    * Pass `['*']` to opt out of host pinning.
    */
   allowedHosts?: readonly string[];
-  /** Per-request timeout for evaluate/capture (default 3000 ms). */
+  /** Per-request timeout (default 3000 ms). */
   requestTimeoutMs?: number;
-  /** Deadline for flush during shutdown (default 10 000 ms). */
+  /** @deprecated Has no effect: shutdown has nothing to flush. */
   shutdownTimeoutMs?: number;
   /** Injected fetch (tests). */
   fetch?: FetchLike;
@@ -88,26 +86,13 @@ interface EvaluateResponse {
   quotaLimited?: boolean;
 }
 
-interface CaptureEvent {
-  type: 'exposure' | 'signal' | 'event';
-  targetingKey: string;
-  name?: string;
-  controlPointKey?: string;
-  value?: JsonValue;
-  variant?: string | null;
-  timestamp?: string;
-  rolloutId?: string;
-  changeId?: string;
-  stampId?: string;
-  properties?: Record<string, JsonValue>;
-}
-
 function mapHttpStatus(status: number): FireweaveError {
   if (status === 401) return new FireweaveError('Authentication');
   if (status === 403) return new FireweaveError('Authorization');
   if (status === 429) return new FireweaveError('RateLimited');
   if (status >= 500) return new FireweaveError('BackendUnavailable');
-  return new FireweaveError('BackendUnavailable');
+  // The result cache looks for a 400: it is about one bad target (RC-13).
+  return new FireweaveError('BackendUnavailable', { cause: { status } });
 }
 
 /**
@@ -157,7 +142,6 @@ export class FireweaveRemoteAdapter implements BackendAdapter {
   private apiKey = '';
   private closed = false;
   private ready = false;
-  private readonly pending: CaptureEvent[] = [];
   private readonly fetchImpl: FetchLike;
 
   constructor(options: FireweaveRemoteAdapterOptions = {}) {
@@ -198,6 +182,32 @@ export class FireweaveRemoteAdapter implements BackendAdapter {
     context: CanonicalContext,
     options?: ResolveOptions,
   ): Promise<AdapterResolution> {
+    const response = await this.requestDecisions(context, options, controlPointKey);
+    const item = response.decisions?.find((d) => d.controlPointKey === controlPointKey);
+    if (item === undefined) {
+      const missing: AdapterResolution = { found: false, missing: true };
+      if (response.quotaLimited === true) missing.quotaLimited = true;
+      return missing;
+    }
+    return this.toResolution(item, response.quotaLimited === true);
+  }
+
+  /** A request without keys: fw-server answers all control points of the target. */
+  async resolveAll(context: CanonicalContext, options?: ResolveOptions): Promise<TargetResults> {
+    const response = await this.requestDecisions(context, options);
+    if (!Array.isArray(response.decisions)) throw new FireweaveError('MalformedResponse');
+    const quotaLimited = response.quotaLimited === true;
+    return {
+      results: new Map(response.decisions.map((d) => [d.controlPointKey, this.toResolution(d, quotaLimited)])),
+      miss: quotaLimited ? { found: false, quotaLimited } : { found: false },
+    };
+  }
+
+  private async requestDecisions(
+    context: CanonicalContext,
+    options: ResolveOptions | undefined,
+    controlPointKey?: string,
+  ): Promise<EvaluateResponse> {
     if (this.closed) throw new FireweaveError('AlreadyClosed');
     if (!this.ready) throw new FireweaveError('NotReady');
     const targetingKeyResult = validateTargetingKey(context.targetingKey, true);
@@ -214,24 +224,13 @@ export class FireweaveRemoteAdapter implements BackendAdapter {
 
     const body: Record<string, unknown> = {
       targetingKey,
-      controlPointKeys: [controlPointKey],
+      ...(controlPointKey !== undefined ? { controlPointKeys: [controlPointKey] } : {}),
     };
     if (Object.keys(attributes).length > 0) body['attributes'] = attributes;
     if (context.groups !== undefined) body['groups'] = context.groups;
     if (context.groupProperties !== undefined) body['groupProperties'] = context.groupProperties;
 
-    const response = await this.requestJson<EvaluateResponse>(
-      EVALUATE_PATH,
-      body,
-      options?.signal,
-    );
-    const item = response.decisions?.find((d) => d.controlPointKey === controlPointKey);
-    if (item === undefined) {
-      const missing: AdapterResolution = { found: false };
-      if (response.quotaLimited === true) missing.quotaLimited = true;
-      return missing;
-    }
-    return this.toResolution(item, response.quotaLimited === true);
+    return this.requestJson<EvaluateResponse>(EVALUATE_PATH, body, options?.signal);
   }
 
   /**
@@ -279,74 +278,17 @@ export class FireweaveRemoteAdapter implements BackendAdapter {
     return { ok: false, ...(lastError !== undefined ? { error: lastError } : {}) };
   }
 
-  recordExposure(exposure: Exposure): void {
-    if (this.closed || !this.ready) return;
-    const event: CaptureEvent = {
-      type: 'exposure',
-      targetingKey: exposure.targetingKey,
-      controlPointKey: exposure.controlPointKey,
-      value: exposure.value,
-    };
-    if (exposure.variant !== undefined) event.variant = exposure.variant;
-    if (exposure.rolloutId !== undefined) event.rolloutId = exposure.rolloutId;
-    if (exposure.changeId !== undefined) event.changeId = exposure.changeId;
-    if (exposure.stampId !== undefined) event.stampId = exposure.stampId;
-    this.pending.push(event);
-  }
+  /** @deprecated Does nothing: fw-server has no route for exposures any more. */
+  recordExposure(_exposure: Exposure): void {}
 
-  recordSignal(signal: Signal): void {
-    if (this.closed || !this.ready) return;
-    const event: CaptureEvent = {
-      type: 'signal',
-      targetingKey: signal.targetingKey ?? signal.rolloutId ?? 'fireweave-sdk',
-      name: signal.name,
-      properties: {
-        kind: signal.kind,
-        ...(signal.status !== undefined ? { status: signal.status } : {}),
-        ...(signal.errorKind !== undefined ? { errorKind: signal.errorKind } : {}),
-        ...(signal.message !== undefined ? { message: signal.message } : {}),
-        ...(signal.value !== undefined ? { value: signal.value } : {}),
-      },
-    };
-    if (signal.controlPointKey !== undefined) event.controlPointKey = signal.controlPointKey;
-    if (signal.variant !== undefined) event.variant = signal.variant;
-    if (signal.rolloutId !== undefined) event.rolloutId = signal.rolloutId;
-    if (signal.changeId !== undefined) event.changeId = signal.changeId;
-    if (signal.stampId !== undefined) event.stampId = signal.stampId;
-    if (signal.timestamp !== undefined) event.timestamp = signal.timestamp;
-    this.pending.push(event);
-  }
+  /** @deprecated Does nothing: fw-server has no route for signals any more. */
+  recordSignal(_signal: Signal): void {}
 
-  async flush(): Promise<void> {
-    if (this.closed || !this.ready || this.pending.length === 0) return;
-    const batch = this.pending.splice(0, this.pending.length);
-    try {
-      await this.requestJson(CAPTURE_PATH, { events: batch });
-    } catch {
-      // flush failures must not throw into shutdown paths; re-queue best-effort
-      this.pending.unshift(...batch);
-    }
-  }
+  /** @deprecated Does nothing: there is nothing to send. */
+  async flush(): Promise<void> {}
 
   async shutdown(): Promise<void> {
-    if (this.closed) return;
     this.closed = true;
-    // The race timer is cleared once the flush wins; left armed, it held the
-    // process open for up to shutdownTimeoutMs after a clean shutdown.
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    try {
-      const timeout = this.options.shutdownTimeoutMs ?? DEFAULT_ADAPTER_SHUTDOWN_TIMEOUT_MS;
-      await Promise.race([
-        this.flush(),
-        new Promise<void>((resolve) => {
-          timer = setTimeout(resolve, timeout);
-        }),
-      ]);
-    } catch {
-      // never throw from shutdown
-    } finally {
-      if (timer !== undefined) clearTimeout(timer);
-    }
     this.ready = false;
   }
 
@@ -355,7 +297,7 @@ export class FireweaveRemoteAdapter implements BackendAdapter {
       remoteEvaluation: true,
       localEvaluation: false,
       localOnly: false,
-      exposureEmission: true,
+      exposureEmission: false,
       sideEffectFreeReads: true,
       groupAnalytics: true,
     };

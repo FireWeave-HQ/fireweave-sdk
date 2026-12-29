@@ -196,6 +196,10 @@ class FireweaveError(Exception):
     """
 
     kind: ErrorKind = ErrorKind.INTERNAL
+    #: The status that fw-server refused a call with, where the kind does not say it.
+    http_status: Optional[int] = None
+    #: The call ended before a status: the failure is about the server, not about one control point.
+    no_answer: bool = False
 
     def __init__(self, message: Optional[str] = None, *, kind: Optional[ErrorKind] = None):
         if kind is not None:
@@ -219,9 +223,11 @@ class NotReadyError(FireweaveError):
 class ControlPointNotFoundError(FireweaveError):
     kind = ErrorKind.CONTROL_POINT_NOT_FOUND
 
-    def __init__(self, message: Optional[str] = None, *, quota_limited: bool = False):
+    def __init__(self, message: Optional[str] = None, *, quota_limited: bool = False, missing: bool = False):
         super().__init__(message)
         self.quota_limited = quota_limited
+        #: The answer has no word about the control point, so it does not say that it does not exist.
+        self.missing = missing
 
 
 class TypeMismatchError(FireweaveError):

@@ -183,6 +183,14 @@ class FireweaveError implements Exception {
   String toString() => 'FireweaveError(${kind.wireName}: $message)';
 }
 
+/// An error status of fw-server. A class of its own, so that a class of an app
+/// that `implements FireweaveError` needs nothing new.
+final class FireweaveStatusError extends FireweaveError {
+  FireweaveStatusError(super.kind, this.statusCode);
+
+  final int statusCode;
+}
+
 /// The text a redacted value becomes (`contracts/errors.json`
 /// `rules.redaction.placeholder`).
 const String redactionPlaceholder = '[REDACTED]';

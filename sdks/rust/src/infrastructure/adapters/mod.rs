@@ -4,3 +4,4 @@
 pub mod local;
 pub mod memory;
 pub mod remote;
+pub(crate) mod stream;

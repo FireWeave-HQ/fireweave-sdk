@@ -39,6 +39,7 @@ export const STORAGE_KEYS = Object.freeze({
   deviceId: 'fireweave.device-id',
   identity: 'fireweave.identity',
   deviceRegistered: 'fireweave.device-registered',
+  results: 'fireweave.results',
 });
 
 /** Where the control-points object lives by convention; named in warnings. */

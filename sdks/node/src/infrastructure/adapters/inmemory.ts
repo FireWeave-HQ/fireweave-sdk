@@ -5,7 +5,7 @@
  * Deliberately NO bucketing / percentage logic.
  */
 import { FireweaveError, type FireweaveErrorKind } from '../../domain/errors.js';
-import type { AdapterResolution, AdapterRuntimeFeatures, BackendAdapter, ResolveOptions } from '../../application/ports.js';
+import type { AdapterResolution, AdapterRuntimeFeatures, BackendAdapter, ResolveOptions, TargetResults } from '../../application/ports.js';
 import type { CanonicalContext, DecisionReason, Exposure, JsonValue, Signal } from '../../domain/types.js';
 
 export interface InMemoryFlagDefinition {
@@ -67,8 +67,6 @@ export class InMemoryAdapter implements BackendAdapter {
   private fault: InMemoryFault | undefined;
   private readonly initError: FireweaveErrorKind | undefined;
   private readonly initGate: { promise: Promise<void> } | undefined;
-  private readonly exposures: Exposure[] = [];
-  private readonly signals: Signal[] = [];
   private closed = false;
 
   constructor(options: InMemoryAdapterOptions = {}) {
@@ -125,6 +123,13 @@ export class InMemoryAdapter implements BackendAdapter {
     return resolution;
   }
 
+  async resolveAll(context: CanonicalContext): Promise<TargetResults> {
+    const keys = [...this.flags.keys()];
+    if (keys.length === 0) await this.resolve('', context); // a fault also counts without control points
+    const results = await Promise.all(keys.map(async (key) => [key, await this.resolve(key, context)] as const));
+    return { results: new Map(results), miss: { found: false } };
+  }
+
   private matches(def: InMemoryFlagDefinition, context: CanonicalContext): boolean {
     if (def.matchTargetingKey !== undefined && context.targetingKey !== def.matchTargetingKey) {
       return false;
@@ -147,24 +152,24 @@ export class InMemoryAdapter implements BackendAdapter {
     return true;
   }
 
-  recordExposure(exposure: Exposure): void {
-    this.exposures.push(exposure);
-  }
+  /** @deprecated Does nothing. */
+  recordExposure(_exposure: Exposure): void {}
 
+  /** @deprecated Always empty. */
   getExposures(): readonly Exposure[] {
-    return this.exposures;
+    return [];
   }
 
-  recordSignal(signal: Signal): void {
-    this.signals.push(signal);
-  }
+  /** @deprecated Does nothing. */
+  recordSignal(_signal: Signal): void {}
 
+  /** @deprecated Always empty. */
   getSignals(): readonly Signal[] {
-    return this.signals;
+    return [];
   }
 
   async flush(): Promise<void> {
-    // no-op: exposures stay queryable for tests
+    // nothing is buffered
   }
 
   async shutdown(): Promise<void> {
@@ -180,7 +185,7 @@ export class InMemoryAdapter implements BackendAdapter {
       remoteEvaluation: false,
       localEvaluation: true,
       localOnly: true,
-      exposureEmission: true,
+      exposureEmission: false,
       sideEffectFreeReads: true,
       groupAnalytics: true,
     };

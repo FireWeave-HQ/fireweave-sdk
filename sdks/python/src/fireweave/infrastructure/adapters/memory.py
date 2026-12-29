@@ -27,7 +27,7 @@ from typing import Any, Dict, Mapping, Optional
 
 from ...domain.context import EvaluationContext
 from ...domain.errors import ControlPointNotFoundError
-from ...application.ports import FlagResolution
+from ...application.ports import FlagResolution, TargetResults
 
 __all__ = ["InMemoryAdapter"]
 
@@ -74,6 +74,13 @@ class InMemoryAdapter:
             payload=definition.get("payload"),
             fireweave_reason=definition.get("fireweaveReason"),
             from_cache=bool(definition.get("fromCache", False)),
+        )
+
+    def resolve_all(self, context: EvaluationContext) -> TargetResults:
+        with self._lock:
+            keys = list(self._flags)
+        return TargetResults(
+            results={key: self.resolve(key, context) for key in keys}, miss=ControlPointNotFoundError()
         )
 
     @staticmethod

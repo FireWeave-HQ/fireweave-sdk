@@ -3,6 +3,7 @@ import 'dart:js_interop';
 
 import '../../application/ports.dart';
 import '../../domain/errors.dart';
+import 'text_stream.dart';
 
 /// `fetch`-backed [HttpTransport] for the web — Flutter web and any Dart
 /// program compiled to JavaScript or WebAssembly. Chosen by conditional
@@ -45,6 +46,25 @@ extension type _RequestInit._(JSObject _) implements JSObject {
 extension type _Response._(JSObject _) implements JSObject {
   external JSNumber get status;
   external JSPromise<JSString> text();
+  external _Headers get headers;
+  external _Body? get body;
+}
+
+extension type _Headers._(JSObject _) implements JSObject {
+  external JSString? get(JSString name);
+}
+
+extension type _Body._(JSObject _) implements JSObject {
+  external _Reader getReader();
+}
+
+extension type _Reader._(JSObject _) implements JSObject {
+  external JSPromise<_Chunk> read();
+}
+
+extension type _Chunk._(JSObject _) implements JSObject {
+  external JSBoolean get done;
+  external JSUint8Array? get value;
 }
 
 class WebHttpTransport implements HttpTransport {
@@ -94,6 +114,54 @@ class WebHttpTransport implements HttpTransport {
     return TransportResponse(statusCode: response.status.toDartInt, body: text);
   }
 }
+
+/// `fetch` and a body reader, not `EventSource`: that one cannot send the key in
+/// a header.
+class WebStreamTransport implements StreamTransport {
+  const WebStreamTransport();
+
+  @override
+  Stream<String> open(
+    Uri url, {
+    required Map<String, String> headers,
+    required String body,
+  }) {
+    final controller = _AbortController();
+    return textStream((add) async {
+      final response = await _fetch(
+        url.toString().toJS,
+        _RequestInit(
+          method: 'POST'.toJS,
+          headers: headers.jsify() as JSObject,
+          body: body.toJS,
+          signal: controller.signal,
+        ),
+      ).toDart;
+      final status = response.status.toDartInt;
+      final type = response.headers.get('content-type'.toJS)?.toDart;
+      final content = response.body;
+      if (status != 200 ||
+          content == null ||
+          type?.startsWith('text/event-stream') != true) {
+        throw StreamRefused(
+          status,
+          body: status == 503 ? (await response.text().toDart).toDart : '',
+        );
+      }
+      final reader = content.getReader();
+      while (true) {
+        final chunk = await reader.read().toDart;
+        if (chunk.done.toDart) {
+          return;
+        }
+        add(chunk.value!.toDart);
+      }
+    }, () => controller.abort());
+  }
+}
+
+/// Platform default for the change stream.
+StreamTransport? createDefaultStreamTransport() => const WebStreamTransport();
 
 /// Platform default: the browser's `fetch`.
 HttpTransport createDefaultHttpTransport() => const WebHttpTransport();

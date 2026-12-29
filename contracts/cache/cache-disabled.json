@@ -1,0 +1,235 @@
+{
+  "schemaVersion": 1,
+  "id": "cache-disabled",
+  "suite": "cache",
+  "description": "With cache.disabled nothing is kept: each read is a call, and a failed call gives the default, as in 3.1.",
+  "rules": [
+    "RC-35"
+  ],
+  "profile": "server",
+  "provisional": false,
+  "cases": [
+    {
+      "name": "a-failed-call-gives-the-default",
+      "options": {
+        "cache": {
+          "disabled": true
+        }
+      },
+      "steps": [
+        {
+          "do": "answer",
+          "status": 200,
+          "decisions": {
+            "a": true
+          }
+        },
+        {
+          "do": "read",
+          "key": "a",
+          "type": "boolean",
+          "default": false,
+          "context": {
+            "targetingKey": "u-1"
+          },
+          "times": 2,
+          "expect": {
+            "value": true,
+            "reason": "TARGETING_MATCH",
+            "calls": 2
+          }
+        },
+        {
+          "do": "answer",
+          "networkError": true
+        },
+        {
+          "do": "read",
+          "key": "a",
+          "type": "boolean",
+          "default": false,
+          "context": {
+            "targetingKey": "u-1"
+          },
+          "times": 2,
+          "expect": {
+            "value": false,
+            "reason": "ERROR",
+            "errorKind": "Network",
+            "calls": 2
+          }
+        },
+        {
+          "do": "answer",
+          "status": 500
+        },
+        {
+          "do": "read",
+          "key": "a",
+          "type": "boolean",
+          "default": false,
+          "context": {
+            "targetingKey": "u-1"
+          },
+          "expect": {
+            "value": false,
+            "reason": "ERROR",
+            "errorKind": "BackendUnavailable",
+            "calls": 1
+          }
+        },
+        {
+          "do": "answer",
+          "status": 200,
+          "decisions": {
+            "a": true
+          }
+        },
+        {
+          "do": "read",
+          "key": "a",
+          "type": "boolean",
+          "default": false,
+          "context": {
+            "targetingKey": "u-1"
+          },
+          "expect": {
+            "value": true,
+            "reason": "TARGETING_MATCH",
+            "calls": 1
+          }
+        }
+      ]
+    },
+    {
+      "name": "for-target",
+      "options": {
+        "cache": {
+          "disabled": true
+        }
+      },
+      "steps": [
+        {
+          "do": "answer",
+          "status": 200,
+          "decisions": {
+            "a": true
+          }
+        },
+        {
+          "do": "forTarget",
+          "as": "before",
+          "context": {
+            "targetingKey": "u-1"
+          },
+          "expect": {
+            "calls": 1
+          }
+        },
+        {
+          "do": "answer",
+          "status": 500
+        },
+        {
+          "do": "read",
+          "key": "a",
+          "type": "boolean",
+          "default": false,
+          "on": "before",
+          "expect": {
+            "value": true,
+            "reason": "TARGETING_MATCH",
+            "calls": 0
+          }
+        },
+        {
+          "do": "read",
+          "key": "a",
+          "type": "boolean",
+          "default": false,
+          "context": {
+            "targetingKey": "u-1"
+          },
+          "expect": {
+            "value": false,
+            "reason": "ERROR",
+            "errorKind": "BackendUnavailable",
+            "calls": 1
+          }
+        },
+        {
+          "do": "forTarget",
+          "as": "after",
+          "context": {
+            "targetingKey": "u-1"
+          },
+          "expect": {
+            "calls": 1
+          }
+        },
+        {
+          "do": "read",
+          "key": "a",
+          "type": "boolean",
+          "default": false,
+          "on": "after",
+          "expect": {
+            "value": false,
+            "reason": "ERROR",
+            "errorKind": "BackendUnavailable",
+            "calls": 0
+          }
+        }
+      ]
+    },
+    {
+      "name": "not-with-a-refresh-interval",
+      "options": {
+        "refreshIntervalMs": 30000,
+        "cache": {
+          "disabled": true
+        }
+      },
+      "expectStart": {
+        "errorKind": "Configuration",
+        "mentions": [
+          "disabled",
+          "refreshInterval"
+        ]
+      },
+      "steps": []
+    },
+    {
+      "name": "not-with-the-stream",
+      "options": {
+        "stream": true,
+        "cache": {
+          "disabled": true
+        }
+      },
+      "expectStart": {
+        "errorKind": "Configuration",
+        "mentions": [
+          "disabled",
+          "stream"
+        ]
+      },
+      "steps": []
+    }
+  ],
+  "compatibility": {
+    "node": "pass",
+    "web": "not-applicable",
+    "python": "pass",
+    "go": "pass",
+    "java": "pass",
+    "rust": "pass",
+    "swift": "not-applicable",
+    "dart": "not-applicable"
+  },
+  "limitations": {
+    "web": "server fixture; this SDK keeps the results of one target",
+    "swift": "server fixture; this SDK keeps the results of one target",
+    "dart": "server fixture; this SDK keeps the results of one target"
+  }
+}

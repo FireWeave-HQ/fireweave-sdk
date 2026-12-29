@@ -52,12 +52,19 @@ export 'src/application/ports.dart'
         PrefetchResult,
         RegisterTargetOptions,
         RegisterTargetResult,
+        ResultStore,
+        StreamRefused,
+        StreamTransport,
         TransportResponse;
+export 'src/application/result_records.dart' show ResultRecords;
 export 'src/application/runtime.dart'
     show
         FireweaveRuntime,
         LifecycleState,
+        LoadOutcome,
+        ResultOptions,
         RuntimeConfig,
+        RuntimeResults,
         defaultFlagsReadyTimeoutMs;
 export 'src/domain/context.dart'
     show
@@ -72,6 +79,7 @@ export 'src/domain/errors.dart'
     show
         ErrorKind,
         FireweaveError,
+        FireweaveStatusError,
         controlPointMetadataErrorKindKey,
         redactSecrets;
 export 'src/domain/mode.dart' show Mode;
@@ -103,6 +111,8 @@ export 'src/infrastructure/adapters/remote_adapter.dart'
     show FireweaveRemoteAdapter, RemoteAdapterConfig;
 export 'src/infrastructure/hosts.dart'
     show assertHostAllowed, defaultAllowedHosts, isLoopbackHostname;
+export 'src/infrastructure/transport/default_http_transport.dart'
+    show createDefaultStreamTransport;
 
 /// Frozen SDK spec version this package implements (`spec/version.json`).
 const String specVersion = '0.1.0';

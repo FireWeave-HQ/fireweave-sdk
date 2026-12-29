@@ -1,0 +1,131 @@
+{
+  "schemaVersion": 1,
+  "id": "client-refresh",
+  "suite": "cache",
+  "description": "With a refreshInterval, a client SDK loads again at each interval while a person can see the app.",
+  "rules": [
+    "RC-26",
+    "RC-27"
+  ],
+  "profile": "client",
+  "provisional": false,
+  "cases": [
+    {
+      "name": "each-minute",
+      "options": {
+        "refreshIntervalMs": 60000
+      },
+      "steps": [
+        {
+          "do": "answer",
+          "status": 200,
+          "decisions": {
+            "a": true,
+            "b": true
+          }
+        },
+        {
+          "do": "load",
+          "context": {
+            "targetingKey": "u-1"
+          },
+          "expect": {
+            "calls": 1
+          }
+        },
+        {
+          "do": "advance",
+          "ms": 59999,
+          "expect": {
+            "calls": 0
+          }
+        },
+        {
+          "do": "advance",
+          "ms": 1,
+          "expect": {
+            "calls": 1,
+            "changedKeys": []
+          }
+        },
+        {
+          "do": "answer",
+          "status": 200,
+          "decisions": {
+            "a": false,
+            "b": true
+          }
+        },
+        {
+          "do": "advance",
+          "ms": 60000,
+          "expect": {
+            "calls": 1,
+            "changedKeys": [
+              "a"
+            ]
+          }
+        },
+        {
+          "do": "read",
+          "key": "a",
+          "type": "boolean",
+          "default": true,
+          "expect": {
+            "value": false,
+            "reason": "TARGETING_MATCH",
+            "calls": 0
+          }
+        },
+        {
+          "do": "answer",
+          "status": 500
+        },
+        {
+          "do": "advance",
+          "ms": 60000,
+          "expect": {
+            "calls": 1,
+            "changedKeys": []
+          }
+        },
+        {
+          "do": "read",
+          "key": "a",
+          "type": "boolean",
+          "default": true,
+          "expect": {
+            "value": false,
+            "reason": "STALE",
+            "calls": 0
+          }
+        },
+        {
+          "do": "advance",
+          "ms": 60000,
+          "expect": {
+            "calls": 1
+          }
+        }
+      ]
+    }
+  ],
+  "compatibility": {
+    "node": "not-applicable",
+    "web": "pass",
+    "python": "not-applicable",
+    "go": "not-applicable",
+    "java": "not-applicable",
+    "rust": "not-applicable",
+    "swift": "skipped-with-documented-limitation",
+    "dart": "pass"
+  },
+  "limitations": {
+    "node": "client fixture; this SDK keeps the results of many targets and has no timer",
+    "python": "client fixture; this SDK keeps the results of many targets and has no timer",
+    "go": "client fixture; this SDK keeps the results of many targets and has no timer",
+    "java": "client fixture; this SDK keeps the results of many targets and has no timer",
+    "rust": "client fixture; this SDK keeps the results of many targets and has no timer",
+    "swift": "not built yet: Swift keeps the behaviour of 3.1 and does not run this suite"
+  }
+}

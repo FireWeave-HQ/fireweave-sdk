@@ -64,6 +64,7 @@ export interface CanonicalContext {
 
 export type SignalKind = 'health' | 'error' | 'metric' | 'outcome';
 
+/** @deprecated The SDK sends no signals. */
 export interface Signal {
   readonly kind: SignalKind;
   readonly name: string;
@@ -80,6 +81,7 @@ export interface Signal {
   readonly timestamp?: string;
 }
 
+/** @deprecated The SDK records no exposures. */
 export interface Exposure {
   readonly controlPointKey: string;
   readonly targetingKey: string;

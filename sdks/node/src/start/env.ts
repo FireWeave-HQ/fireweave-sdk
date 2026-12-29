@@ -54,6 +54,33 @@ export function processEnv(): EnvReader {
   return (name) => clean(env[name]);
 }
 
+interface NodeLike {
+  getBuiltinModule?(id: 'node:diagnostics_channel'): {
+    subscribe(name: string, listener: (message: unknown) => void): void;
+  };
+}
+
+const unreffed = new Set<string>();
+
+/**
+ * Node: an open request to `path` does not keep the process alive. `fetch` has
+ * no option for it; its documented diagnostics channel gives the socket. Bun and
+ * Deno have no such channel: there the process stays until `fw.shutdown()`.
+ */
+export function letProcessExit(path: string): void {
+  if (unreffed.has(path)) return;
+  unreffed.add(path);
+  try {
+    const node = (globalThis as { process?: NodeLike }).process;
+    node?.getBuiltinModule?.('node:diagnostics_channel').subscribe('undici:client:sendHeaders', (message) => {
+      const { request, socket } = message as { request?: { path?: string }; socket?: { unref?(): void } };
+      if (request?.path?.endsWith(path) === true) socket?.unref?.();
+    });
+  } catch {
+    // Not Node.
+  }
+}
+
 /**
  * A reader that never throws, for values only needed to word a warning or an
  * error (for example the key a local start ignores).

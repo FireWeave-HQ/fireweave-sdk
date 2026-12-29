@@ -37,6 +37,7 @@ trust). Its build-time values come from a build helper (web: the `fireweave()` V
 | instance id | `instanceId` (`instance_id`) | `FIREWEAVE_INSTANCE_ID` | — |
 | local values | `controlPoints` (`control_points`) | — | — |
 | mode override | `mode` | — | — |
+| results and stream | `refreshInterval`, `stream`, `cache` ([`result-cache.md`](./result-cache.md)) | — | — |
 
 Option spellings follow each language's convention (`instance_id` in Python and Rust,
 `InstanceID` in Go). No other name is read: `FW_PROJECT_API_KEY`, `FW_API_URL`, `FW_ATTEST_URL`
@@ -67,7 +68,7 @@ Evaluated after resolution:
    `development`, `dev`, `local`, `test` → **local**. **[SP-8]**
 4. Anything else — including no environment name at all — is a **Configuration error** that names
    the key variable (`FIREWEAVE_KEY` or `FIREWEAVE_BROWSER_KEY`). The profile fails closed: a
-   deploy without its key never becomes silent local evaluation. **[SP-9]**
+   deploy without its key never becomes silent local mode. **[SP-9]**
 
 The reported `modeSource` is `option`, `key` or `environment`. **[SP-10]**
 
@@ -132,7 +133,8 @@ returns the caller's default and warns once, naming the file that holds it. **[S
 - One client per process (per isolate in Dart; per page in browsers). **[SP-19]**
 - A second `start()` with the same effective configuration is a no-op. A different one is an error
   on servers; client profiles log it once and keep the first. The comparison covers mode, url,
-  key, allowed hosts and the instance or device id; local control points count only in local mode. **[SP-20]**
+  key, allowed hosts and the instance or device id; local control points count only in
+  local mode, and `refreshInterval`, `stream` and `cache` only in remote mode and only when they are set. **[SP-20]**
 - Reads never throw. Before start settles, or after it failed, a read returns the caller's default
   (the details forms return an `ERROR` decision). Server profiles in languages where a read can start
   the client (Node, Python, Go, Java, Rust) start it from the environment alone on the first read;
@@ -144,7 +146,8 @@ returns the caller's default and warns once, naming the file that holds it. **[S
 
 - When fw-server refuses the key (401/403), rate-limits (429) or cannot be reached, a server
   profile logs **one** line per kind for the life of the process, naming the key variable or the
-  endpoint but never the key, and reports the latest kind in `status` (`lastErrorKind`). A revoked
+  endpoint but never the key and saying that reads serve the last known results, or their defaults where
+  there is none (after a 401: their defaults), and reports the latest kind in `status` (`lastErrorKind`). A revoked
   key must not look like a rollout at 0%. Client profiles already report it as `problem`.
   **[SP-27]**
 

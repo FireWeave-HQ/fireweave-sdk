@@ -1,0 +1,52 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://fireweave.ai/spec/0.1.0/remote-stream.schema.json",
+  "title": "FireweaveRemoteStream",
+  "description": "Vendor-neutral wire protocol for POST /v1/control-points/stream (ADR-0015, result-cache.md section 8). Auth: Authorization: Bearer <Fireweave project/runtime key>. A 200 is text/event-stream: comment lines are heartbeats, and each `event: change` carries one changeMessage in `data`. The stream carries names, never values.",
+  "type": "object",
+  "$defs": {
+    "streamRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "environment": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Only for a key that is not bound to an environment; the same rule as on evaluate. The SDKs do not send it."
+        }
+      }
+    },
+    "changeMessage": {
+      "type": "object",
+      "required": ["spreadMs"],
+      "properties": {
+        "keys": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1, "maxLength": 256 },
+          "description": "The control points whose results can be different. Absent: all of them."
+        },
+        "spreadMs": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "A client SDK asks for new results after a random time from 0 to this number of milliseconds."
+        }
+      }
+    },
+    "streamRefusal": {
+      "type": "object",
+      "required": ["ok", "error"],
+      "properties": {
+        "ok": { "const": false },
+        "error": {
+          "type": "string",
+          "description": "503: STREAM_NOT_AVAILABLE, STREAM_LIMIT_REACHED or SERVER_STOPPING. 502: UPSTREAM_ERROR. 400, 401 and 404 as on the other routes."
+        }
+      }
+    }
+  },
+  "oneOf": [
+    { "$ref": "#/$defs/streamRequest" },
+    { "$ref": "#/$defs/changeMessage" },
+    { "$ref": "#/$defs/streamRefusal" }
+  ]
+}

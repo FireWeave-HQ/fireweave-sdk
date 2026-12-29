@@ -43,7 +43,16 @@
 // returns a Configuration error saying so. Call Start first in main.
 //
 // In remote mode each read is one request to fw-server with the core's
-// request timeout and no cache, exactly as with fireweave.Init.
+// request timeout, exactly as with fireweave.Init. When a request fails, the
+// read gives the last known result (reason STALE) for up to 24 hours, and the
+// default where there is none.
+//
+// Options.RefreshInterval lets reads use results from memory, Options.Stream
+// asks again as soon as fw-server announces a change, and ForTarget reads all
+// control points of one target with one request:
+//
+//	cp := fw.ControlPoints().ForTarget(ctx, fw.For(user.ID))
+//	if cp.GetBooleanValue("new-checkout", false) { … }
 //
 // # Debugging
 //

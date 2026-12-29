@@ -1,0 +1,180 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://fireweave.ai/contracts/cache/cache-fixture.schema.json",
+  "title": "Result cache and stream conformance fixture",
+  "description": "One rule group of spec/result-cache.md as a set of cases. Closed: unknown fields are rejected, so a runner can never silently ignore an input or an expectation.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "id", "suite", "description", "rules", "profile", "provisional", "cases", "compatibility", "limitations"],
+  "properties": {
+    "schemaVersion": { "const": 1 },
+    "id": { "type": "string", "pattern": "^[a-z0-9.-]+$" },
+    "suite": { "const": "cache" },
+    "description": { "type": "string", "minLength": 1 },
+    "rules": { "type": "array", "minItems": 1, "items": { "type": "string", "pattern": "^(RC|ST)-[0-9]+$" } },
+    "profile": { "enum": ["server", "client"] },
+    "provisional": { "type": "boolean" },
+    "cases": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/case" } },
+    "compatibility": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["node", "web", "python", "go", "java", "rust", "swift", "dart"],
+      "patternProperties": {
+        "^(node|web|python|go|java|rust|swift|dart)$": { "enum": ["pass", "fail", "skipped-with-documented-limitation", "not-applicable"] }
+      }
+    },
+    "limitations": {
+      "type": "object",
+      "additionalProperties": false,
+      "patternProperties": { "^(node|web|python|go|java|rust|swift|dart)$": { "type": "string", "minLength": 1 } }
+    }
+  },
+  "$defs": {
+    "names": { "type": "array", "items": { "type": "string" } },
+    "case": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "steps"],
+      "properties": {
+        "name": { "type": "string", "pattern": "^[a-z0-9-]+$" },
+        "options": { "$ref": "#/$defs/options" },
+        "random": { "type": "number" },
+        "expectStart": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["errorKind", "mentions"],
+          "properties": { "errorKind": { "const": "Configuration" }, "mentions": { "$ref": "#/$defs/names" } }
+        },
+        "steps": { "type": "array", "items": { "$ref": "#/$defs/step" } }
+      }
+    },
+    "options": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "refreshIntervalMs": { "type": "integer" },
+        "stream": { "type": "boolean" },
+        "cache": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "disabled": { "type": "boolean" },
+            "maxAgeMs": { "type": "integer" },
+            "maxAgeForMs": { "type": "object", "additionalProperties": { "type": "integer" } },
+            "maxEntries": { "type": "integer" },
+            "maxBytes": { "type": "integer" }
+          }
+        }
+      }
+    },
+    "context": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": { "targetingKey": { "type": "string" }, "attributes": { "type": "object" } }
+    },
+    "expect": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "value": {},
+        "reason": { "enum": ["TARGETING_MATCH", "STALE", "ERROR"] },
+        "errorKind": { "type": "string" },
+        "messageContains": { "type": "string" },
+        "calls": { "type": "integer" },
+        "requestedKeys": { "$ref": "#/$defs/names" },
+        "changedKeys": { "$ref": "#/$defs/names" },
+        "streams": { "type": "integer" },
+        "logLines": { "type": "integer" }
+      }
+    },
+    "step": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["do"],
+          "properties": {
+            "do": { "const": "answer" },
+            "status": { "type": "integer" },
+            "decisions": { "type": "object" },
+            "targetingKey": { "type": "string" },
+            "key": { "type": "string" },
+            "hang": { "const": true },
+            "timeout": { "const": true },
+            "body": {},
+            "quotaLimited": { "const": true },
+            "html": { "const": true },
+            "networkError": { "const": true }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["do", "key", "type", "default", "expect"],
+          "properties": {
+            "do": { "const": "read" },
+            "key": { "type": "string" },
+            "type": { "enum": ["boolean", "string", "number", "object"] },
+            "default": {},
+            "context": { "$ref": "#/$defs/context" },
+            "contexts": { "type": "array", "items": { "$ref": "#/$defs/context" } },
+            "cancel": { "const": true },
+            "on": { "type": "string" },
+            "times": { "type": "integer" },
+            "together": { "const": true },
+            "expect": { "$ref": "#/$defs/expect" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["do", "as", "context", "expect"],
+          "properties": {
+            "do": { "const": "forTarget" },
+            "as": { "type": "string" },
+            "context": { "$ref": "#/$defs/context" },
+            "times": { "type": "integer" },
+            "together": { "const": true },
+            "expect": { "$ref": "#/$defs/expect" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["do", "context", "expect"],
+          "properties": { "do": { "const": "load" }, "context": { "$ref": "#/$defs/context" }, "expect": { "$ref": "#/$defs/expect" } }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["do", "ms"],
+          "properties": { "do": { "const": "advance" }, "ms": { "type": "integer" }, "expect": { "$ref": "#/$defs/expect" } }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["do"],
+          "properties": {
+            "do": { "const": "stream-answer" },
+            "status": { "type": "integer" },
+            "error": { "type": "string" },
+            "html": { "const": true },
+            "silent": { "const": true }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["do", "spreadMs"],
+          "properties": { "do": { "const": "stream-message" }, "keys": { "$ref": "#/$defs/names" }, "spreadMs": { "type": "integer" } }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["do"],
+          "properties": { "do": { "enum": ["stream-heartbeat", "stream-end"] }, "expect": { "$ref": "#/$defs/expect" } }
+        }
+      ]
+    }
+  }
+}

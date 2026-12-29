@@ -4,6 +4,7 @@ import 'dart:io';
 
 import '../../application/ports.dart';
 import '../../domain/errors.dart';
+import 'text_stream.dart';
 
 /// `dart:io`-backed [HttpTransport] — the production transport on the Dart
 /// VM and on Flutter for Android, iOS, macOS, Windows, and Linux. Chosen by
@@ -43,6 +44,53 @@ class IoHttpTransport implements HttpTransport {
 
   void close() => _client.close(force: true);
 }
+
+/// One `dart:io` client for each stream, so it takes no connection from the
+/// evaluate calls and [HttpClient.close] ends it at once.
+class IoStreamTransport implements StreamTransport {
+  const IoStreamTransport();
+
+  @override
+  Stream<String> open(
+    Uri url, {
+    required Map<String, String> headers,
+    required String body,
+  }) {
+    final client = HttpClient();
+    var isClosed = false;
+    return textStream(
+      (add) async {
+        final request = await client.postUrl(url);
+        if (isClosed) {
+          return; // close() does not end a connection that is not there yet
+        }
+        headers.forEach(request.headers.set);
+        // A compressed answer can wait for more text.
+        request.headers.set(HttpHeaders.acceptEncodingHeader, 'identity');
+        request.add(utf8.encode(body));
+        final response = await request.close();
+        final status = response.statusCode;
+        if (status != 200 ||
+            response.headers.contentType?.mimeType != 'text/event-stream') {
+          throw StreamRefused(
+            status,
+            body: status == 503
+                ? await response.transform(utf8.decoder).join()
+                : '',
+          );
+        }
+        await response.forEach(add);
+      },
+      () {
+        isClosed = true;
+        client.close(force: true);
+      },
+    );
+  }
+}
+
+/// Platform default for the change stream.
+StreamTransport? createDefaultStreamTransport() => const IoStreamTransport();
 
 /// Platform default: a fresh `dart:io` client.
 HttpTransport createDefaultHttpTransport() => IoHttpTransport();

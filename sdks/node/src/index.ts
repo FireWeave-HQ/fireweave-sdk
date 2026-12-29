@@ -49,6 +49,9 @@ export {
 } from './domain/validation.js';
 export type { Validated } from './domain/validation.js';
 
+export { validateResultOptions } from './domain/result-options.js';
+export type { ResultOptions, ResultCacheOptions } from './domain/result-options.js';
+
 export type {
   BackendAdapter,
   AdapterResolution,
@@ -56,6 +59,7 @@ export type {
   RegisterTargetOptions,
   RegisterTargetResult,
   ResolveOptions,
+  TargetResults,
 } from './application/ports.js';
 export type { TargetKind } from './domain/target.js';
 
@@ -76,6 +80,7 @@ export type { FireweaveRuntimeConfig, EvaluateOptions, ExpectedFlagType } from '
 
 
 export { FireweaveClient } from './application/client.js';
+export { TargetControlPoints } from './application/client.js';
 export type { ControlPointsApi, FireweaveClientOptions } from './application/client.js';
 
 export { initFireweave } from './application/mode.js';

@@ -5,6 +5,7 @@ import ai.fireweave.sdk.application.EvaluationRequest;
 import ai.fireweave.sdk.application.FireweaveConfig;
 import ai.fireweave.sdk.application.RegisterTargetOptions;
 import ai.fireweave.sdk.application.RegisterTargetResult;
+import ai.fireweave.sdk.application.TargetResults;
 import ai.fireweave.sdk.domain.Decision;
 import ai.fireweave.sdk.domain.ErrorKind;
 import ai.fireweave.sdk.domain.FireweaveException;
@@ -113,6 +114,12 @@ public final class FireweaveLocalAdapter implements BackendAdapter {
                 .variant(override ? "on" : "off")
                 .reason(Reasons.STATIC)
                 .build();
+    }
+
+    /** The seeded values never change, so each read asks them. */
+    @Override
+    public TargetResults evaluateAll(EvaluationRequest request) {
+        return this::evaluate;
     }
 
     /**
